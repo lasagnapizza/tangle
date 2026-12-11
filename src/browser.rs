@@ -1,0 +1,528 @@
+//! The Chromium side: one off-screen CEF browser per canvas node.
+//!
+//! CEF calls these handlers on the main thread, from inside
+//! `cef::do_message_loop_work()` (and sometimes from inside a host call we
+//! make). Every handler therefore uses `try_borrow_mut` on the shared page
+//! state, and the app never holds a borrow while it calls into CEF.
+
+use cef::*;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+/// Something a page asks the canvas to do.
+pub enum PageRequest {
+    /// Open `url` as a new node branching off this one.
+    Branch(String),
+    /// A popup (window.open or target=_blank) that CEF is creating for us.
+    /// Its browser arrives later through `on_after_created`.
+    Adopt(Shared),
+    /// The user right-clicked; `link` is empty when it was not on a link.
+    ContextMenu { link: String },
+}
+
+pub struct PageState {
+    /// Viewport size in CSS pixels (DIPs).
+    pub size: (i32, i32),
+    /// Device scale factor: how many texels per DIP the page renders at.
+    pub dsf: f32,
+    pub frame: Option<Arc<egui::ColorImage>>,
+    pub frame_dirty: bool,
+    pub popup_rect: Option<egui::Rect>,
+    pub popup_frame: Option<Arc<egui::ColorImage>>,
+    pub popup_dirty: bool,
+    pub title: String,
+    pub url: String,
+    pub loading: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub cursor: egui::CursorIcon,
+    /// Mirror of the app's "branch every link" toggle, read in on_before_browse.
+    pub branch_all: bool,
+    pub requests: Vec<PageRequest>,
+    pub browser: Option<cef::Browser>,
+    pub closed: bool,
+}
+
+pub type Shared = Rc<RefCell<PageState>>;
+
+impl PageState {
+    pub fn new(url: &str, size: (i32, i32), dsf: f32) -> Self {
+        Self {
+            size,
+            dsf,
+            frame: None,
+            frame_dirty: false,
+            popup_rect: None,
+            popup_frame: None,
+            popup_dirty: false,
+            title: String::new(),
+            url: url.to_string(),
+            loading: true,
+            can_back: false,
+            can_forward: false,
+            cursor: egui::CursorIcon::Default,
+            branch_all: false,
+            requests: Vec::new(),
+            browser: None,
+            closed: false,
+        }
+    }
+}
+
+/// Creates a live browser for `url` and returns its shared state.
+pub fn open(url: &str, size: (i32, i32), dsf: f32, branch_all: bool) -> Shared {
+    let mut st = PageState::new(url, size, dsf);
+    st.branch_all = branch_all;
+    let state = Rc::new(RefCell::new(st));
+    let window_info = WindowInfo {
+        windowless_rendering_enabled: 1,
+        ..Default::default()
+    };
+    let settings = BrowserSettings {
+        windowless_frame_rate: 60,
+        background_color: 0xFFFF_FFFF,
+        ..Default::default()
+    };
+    let mut client = make_client(state.clone());
+    let browser = browser_host_create_browser_sync(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&CefString::from(url)),
+        Some(&settings),
+        None,
+        None,
+    );
+    state.borrow_mut().browser = browser;
+    state
+}
+
+fn make_client(state: Shared) -> Client {
+    let h = PageHandler { state };
+    PageClient::new(
+        PageRender::new(h.clone()),
+        PageDisplay::new(h.clone()),
+        PageLife::new(h.clone()),
+        PageLoad::new(h.clone()),
+        PageRequestHandler::new(h.clone()),
+        PageMenu::new(h),
+    )
+}
+
+#[derive(Clone)]
+pub struct PageHandler {
+    state: Shared,
+}
+
+impl PageHandler {
+    fn with<R>(&self, f: impl FnOnce(&mut PageState) -> R) -> Option<R> {
+        self.state.try_borrow_mut().ok().map(|mut s| f(&mut s))
+    }
+}
+
+fn cef_str(s: Option<&CefString>) -> String {
+    s.map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// CEF hands us premultiplied BGRA; egui wants premultiplied RGBA.
+fn bgra_to_image(buffer: *const u8, width: i32, height: i32) -> Option<egui::ColorImage> {
+    if buffer.is_null() || width <= 0 || height <= 0 {
+        return None;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let bytes = unsafe { std::slice::from_raw_parts(buffer, w * h * 4) };
+    let pixels = bytes
+        .chunks_exact(4)
+        .map(|p| egui::Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]))
+        .collect();
+    Some(egui::ColorImage::new([w, h], pixels))
+}
+
+wrap_client! {
+    pub struct PageClient {
+        render: RenderHandler,
+        display: DisplayHandler,
+        life: LifeSpanHandler,
+        load: LoadHandler,
+        request: RequestHandler,
+        menu: ContextMenuHandler,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(self.render.clone())
+        }
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(self.display.clone())
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(self.life.clone())
+        }
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(self.load.clone())
+        }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(self.request.clone())
+        }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(self.menu.clone())
+        }
+    }
+}
+
+wrap_render_handler! {
+    pub struct PageRender {
+        h: PageHandler,
+    }
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let size = self.h.with(|s| s.size).unwrap_or((1024, 720));
+            if let Some(rect) = rect {
+                rect.x = 0;
+                rect.y = 0;
+                rect.width = size.0.max(1);
+                rect.height = size.1.max(1);
+            }
+        }
+
+        fn screen_info(
+            &self,
+            _browser: Option<&mut Browser>,
+            screen_info: Option<&mut ScreenInfo>,
+        ) -> ::std::os::raw::c_int {
+            let Some(info) = screen_info else { return 0 };
+            let (dsf, size) = self.h.with(|s| (s.dsf, s.size)).unwrap_or((1.0, (1024, 720)));
+            info.device_scale_factor = dsf;
+            let r = Rect { x: 0, y: 0, width: size.0, height: size.1 };
+            info.rect = r.clone();
+            info.available_rect = r;
+            1
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            if show == 0 {
+                self.h.with(|s| {
+                    s.popup_rect = None;
+                    s.popup_frame = None;
+                });
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(r) = rect {
+                let r = egui::Rect::from_min_size(
+                    egui::pos2(r.x as f32, r.y as f32),
+                    egui::vec2(r.width as f32, r.height as f32),
+                );
+                self.h.with(|s| s.popup_rect = Some(r));
+            }
+        }
+
+        fn on_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            buffer: *const u8,
+            width: ::std::os::raw::c_int,
+            height: ::std::os::raw::c_int,
+        ) {
+            let Some(image) = bgra_to_image(buffer, width, height) else { return };
+            self.h.with(|s| {
+                if type_ == PaintElementType::POPUP {
+                    s.popup_frame = Some(Arc::new(image));
+                    s.popup_dirty = true;
+                } else {
+                    s.frame = Some(Arc::new(image));
+                    s.frame_dirty = true;
+                }
+            });
+        }
+    }
+}
+
+wrap_display_handler! {
+    pub struct PageDisplay {
+        h: PageHandler,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            let main = frame.map(|f| f.is_main() == 1).unwrap_or(true);
+            if main {
+                let url = cef_str(url);
+                self.h.with(|s| s.url = url);
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let title = cef_str(title);
+            self.h.with(|s| s.title = title);
+        }
+
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            if crate::app::debug() {
+                eprintln!("tangle: console {}", cef_str(message));
+            }
+            0
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: ::std::os::raw::c_ulong,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> ::std::os::raw::c_int {
+            let icon = match type_ {
+                CursorType::HAND => egui::CursorIcon::PointingHand,
+                CursorType::IBEAM => egui::CursorIcon::Text,
+                CursorType::CROSS => egui::CursorIcon::Crosshair,
+                CursorType::WAIT => egui::CursorIcon::Wait,
+                CursorType::HELP => egui::CursorIcon::Help,
+                CursorType::EASTRESIZE | CursorType::WESTRESIZE | CursorType::EASTWESTRESIZE
+                | CursorType::COLUMNRESIZE => egui::CursorIcon::ResizeHorizontal,
+                CursorType::NORTHRESIZE | CursorType::SOUTHRESIZE
+                | CursorType::NORTHSOUTHRESIZE | CursorType::ROWRESIZE => {
+                    egui::CursorIcon::ResizeVertical
+                }
+                CursorType::MOVE => egui::CursorIcon::Move,
+                CursorType::GRAB => egui::CursorIcon::Grab,
+                CursorType::GRABBING => egui::CursorIcon::Grabbing,
+                CursorType::NOTALLOWED => egui::CursorIcon::NotAllowed,
+                CursorType::PROGRESS => egui::CursorIcon::Progress,
+                _ => egui::CursorIcon::Default,
+            };
+            self.h.with(|s| s.cursor = icon);
+            1
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    pub struct PageLife {
+        h: PageHandler,
+    }
+
+    impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            // Let CEF create the popup, but off-screen and owned by a new node,
+            // so window.opener (OAuth sign-in popups) keeps working.
+            let url = cef_str(target_url);
+            if crate::app::debug() {
+                eprintln!("tangle: before_popup {:?} {url}", _target_disposition);
+            }
+            let Some((size, dsf, branch_all)) = self.h.with(|s| (s.size, s.dsf, s.branch_all))
+            else {
+                return 1;
+            };
+            let mut st = PageState::new(&url, size, dsf);
+            st.branch_all = branch_all;
+            let child: Shared = Rc::new(RefCell::new(st));
+            if let Some(wi) = window_info {
+                wi.windowless_rendering_enabled = 1;
+                wi.shared_texture_enabled = 0;
+                wi.external_begin_frame_enabled = 0;
+            }
+            if let Some(c) = client {
+                *c = Some(make_client(child.clone()));
+            }
+            if let Some(s) = settings {
+                s.windowless_frame_rate = 60;
+                s.background_color = 0xFFFF_FFFF;
+            }
+            self.h.with(|s| s.requests.push(PageRequest::Adopt(child)));
+            0
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(b) = browser {
+                let b = b.clone();
+                self.h.with(|s| s.browser = Some(b));
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.h.with(|s| {
+                s.browser = None;
+                s.closed = true;
+            });
+        }
+    }
+}
+
+wrap_load_handler! {
+    pub struct PageLoad {
+        h: PageHandler,
+    }
+
+    impl LoadHandler {
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            if !crate::app::debug() {
+                return;
+            }
+            if let Some(f) = frame
+                && f.is_main() == 1
+            {
+                let js = "addEventListener('mousedown', e => console.log('mousedown', e.button, e.clientX, e.clientY, innerWidth, innerHeight, devicePixelRatio, (e.target.closest('a')||{}).href, document.elementsFromPoint(e.clientX, e.clientY).slice(0,4).map(x => x.tagName + '.' + x.className).join(' > '), scrollY), true)";
+                f.execute_java_script(Some(&CefString::from(js)), None, 0);
+            }
+        }
+
+        fn on_loading_state_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            is_loading: ::std::os::raw::c_int,
+            can_go_back: ::std::os::raw::c_int,
+            can_go_forward: ::std::os::raw::c_int,
+        ) {
+            self.h.with(|s| {
+                s.loading = is_loading == 1;
+                s.can_back = can_go_back == 1;
+                s.can_forward = can_go_forward == 1;
+            });
+        }
+    }
+}
+
+wrap_request_handler! {
+    pub struct PageRequestHandler {
+        h: PageHandler,
+    }
+
+    impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            user_gesture: ::std::os::raw::c_int,
+            is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let branch_all = self.h.with(|s| s.branch_all).unwrap_or(false);
+            if !branch_all || user_gesture == 0 || is_redirect == 1 {
+                return 0;
+            }
+            let main = frame.map(|f| f.is_main() == 1).unwrap_or(false);
+            let Some(request) = request else { return 0 };
+            // The low byte of the transition type is its source; 0 is a link click.
+            let is_link = request.transition_type().get_raw() & 0xFF == 0;
+            if !main || !is_link {
+                return 0;
+            }
+            let url = CefString::from(&request.url()).to_string();
+            self.h.with(|s| s.requests.push(PageRequest::Branch(url)));
+            1
+        }
+
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            // Ctrl/Cmd-click and middle-click land here: branch instead of a tab.
+            if crate::app::debug() {
+                eprintln!("tangle: open_urlfrom_tab {:?} {}", target_disposition, cef_str(target_url));
+            }
+            if target_disposition == WindowOpenDisposition::CURRENT_TAB {
+                return 0;
+            }
+            let url = cef_str(target_url);
+            self.h.with(|s| s.requests.push(PageRequest::Branch(url)));
+            1
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    pub struct PageMenu {
+        h: PageHandler,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            // We draw our own menu in egui; suppress Chromium's.
+            if let Some(model) = model {
+                model.clear();
+            }
+            let link = params
+                .map(|p| CefString::from(&p.link_url()).to_string())
+                .unwrap_or_default();
+            self.h.with(|s| s.requests.push(PageRequest::ContextMenu { link }));
+        }
+    }
+}
+
+wrap_app! {
+    pub struct TangleApp {}
+
+    impl App {
+        fn on_before_command_line_processing(
+            &self,
+            _process_type: Option<&CefStringUtf16>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(command_line) = command_line else { return };
+            // Keep Chromium away from the desktop keyring (it would prompt).
+            command_line.append_switch_with_value(
+                Some(&"password-store".into()),
+                Some(&"basic".into()),
+            );
+            // Off-screen pages have no surface of their own, which Wayland's
+            // clipboard needs; X11 (or XWayland) works without one.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("DISPLAY").is_some() {
+                command_line.append_switch_with_value(
+                    Some(&"ozone-platform".into()),
+                    Some(&"x11".into()),
+                );
+            }
+            command_line.append_switch(Some(&"noerrdialogs".into()));
+            command_line.append_switch(Some(&"hide-crash-restore-bubble".into()));
+        }
+    }
+}
+
+pub fn build_app() -> cef::App {
+    TangleApp::new()
+}

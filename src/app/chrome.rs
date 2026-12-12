@@ -2,6 +2,7 @@
 //! the command palette and the delete-board dialog.
 
 use super::*;
+use super::graph::ellipsize;
 use egui::{Align, Align2, FontId, Layout, RichText, Stroke, StrokeKind};
 
 impl Tangle {
@@ -566,6 +567,38 @@ impl Tangle {
             };
             out.push(Entry { icon, label: n.label(), detail, action: Action::FlyTo(n.id), score: 0, group: 0 });
         }
+        // Cards elsewhere only come up in a search; listing them all would bury the rest.
+        if !q.is_empty()
+            && let Some(p) = &self.palette
+        {
+            for (board, board_name, n) in &p.others {
+                let (label, icon) = match n.kind {
+                    Kind::Page => {
+                        let site = site_of(&n.url);
+                        let label = if n.title.is_empty() { n.url.clone() } else { n.title.clone() };
+                        (label, EntryIcon::Page(self.favicons.get(&site).and_then(|t| t.as_ref()).map(|t| t.id())))
+                    }
+                    Kind::Note => {
+                        let label = n
+                            .text
+                            .lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .map(|l| l.trim_start_matches('#').trim().to_string())
+                            .unwrap_or_else(|| "Empty note".into());
+                        (label, EntryIcon::Note(NOTE_COLORS[n.color as usize % NOTE_COLORS.len()].1))
+                    }
+                };
+                out.push(Entry {
+                    icon,
+                    label,
+                    detail: format!("on {}", ellipsize(board_name, 24)),
+                    action: Action::OpenCard(*board, n.id),
+                    score: 0,
+                    group: 1,
+                });
+            }
+        }
         for b in self.boards.iter().filter(|b| b.id != self.board) {
             out.push(Entry {
                 icon: EntryIcon::Board,
@@ -632,7 +665,8 @@ impl Tangle {
             score: 0,
             group: 3,
         };
-        if looks_like_address || scored.is_empty() {
+        // Letters-in-order matches are weak: below a real word match, the web comes first.
+        if looks_like_address || scored.first().is_none_or(|e| e.score < 100) {
             scored.insert(0, web);
         } else {
             scored.push(web);

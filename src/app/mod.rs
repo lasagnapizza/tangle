@@ -324,6 +324,8 @@ enum Action {
     Branch(u64, String),
     OpenUrl(String),
     ShowFile(PathBuf),
+    /// A card on another board: switch there and fly to it.
+    OpenCard(u64, u64),
     /// Text size for the page's site: -1 smaller, 1 larger, 0 back to 100%.
     TextSize(u64, i8),
     Settings,
@@ -346,6 +348,8 @@ struct Palette {
     query: String,
     index: usize,
     focus: bool,
+    /// Cards on the other boards: (board, board name, card).
+    others: Vec<(u64, String, SavedNode)>,
 }
 
 struct FindBar {

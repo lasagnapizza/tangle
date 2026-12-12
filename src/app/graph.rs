@@ -710,9 +710,22 @@ impl Tangle {
                     self.start_editing(id);
                 }
                 Action::Palette => {
-                    self.palette = match self.palette {
-                        Some(_) => None,
-                        None => Some(Palette { query: String::new(), index: 0, focus: true }),
+                    if self.palette.is_some() {
+                        self.palette = None;
+                    } else {
+                        // Cards on the other boards, so search reaches everything.
+                        let mut others = Vec::new();
+                        let (current, boards) = (self.board, self.boards.clone());
+                        for b in boards.iter().filter(|b| b.id != current) {
+                            let Some(data) = store::load_board(b.id) else { continue };
+                            for n in data.nodes {
+                                if n.kind == Kind::Page {
+                                    self.ensure_favicon(&site_of(&n.url));
+                                }
+                                others.push((b.id, data.name.clone(), n));
+                            }
+                        }
+                        self.palette = Some(Palette { query: String::new(), index: 0, focus: true, others });
                     }
                 }
                 Action::ToggleSidebar => {
@@ -830,6 +843,12 @@ impl Tangle {
                 Action::ShowFile(path) => {
                     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
                     open_external(&dir.to_string_lossy());
+                }
+                Action::OpenCard(board, id) => {
+                    self.switch_board(board);
+                    // On a board that just opened, fly before the first frame: it snaps there.
+                    self.fit_on_open = false;
+                    self.actions.push(Action::FlyTo(id));
                 }
                 Action::TextSize(id, delta) => self.change_text_size(id, delta),
                 Action::Settings => self.settings_open = true,

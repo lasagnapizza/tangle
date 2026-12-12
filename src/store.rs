@@ -77,6 +77,9 @@ pub struct AppState {
     /// Most pages kept live at once.
     #[serde(default = "default_live")]
     pub live_pages: usize,
+    /// Text size per site, in percent, when it is not 100.
+    #[serde(default)]
+    pub text_sizes: std::collections::BTreeMap<String, u16>,
 }
 
 impl Default for AppState {
@@ -87,6 +90,7 @@ impl Default for AppState {
             minimap: true,
             search: default_search(),
             live_pages: default_live(),
+            text_sizes: Default::default(),
         }
     }
 }

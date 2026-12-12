@@ -292,6 +292,7 @@ impl Tangle {
         let mut close = false;
         let mut here: Option<(u64, String)> = None;
         let mut pick: Option<(u64, u8)> = None;
+        let mut sized: Vec<Action> = Vec::new();
         let kind = match &menu.kind {
             MenuKind::Page { node, link } => MenuKind::Page { node: *node, link: link.clone() },
             MenuKind::Node(id) => MenuKind::Node(*id),
@@ -335,6 +336,7 @@ impl Tangle {
                                 item(ui, "Reload", "", Some(Action::Reload(node)));
                                 ui.separator();
                                 item(ui, "Find in page", "Ctrl+F", Some(Action::Find));
+                                text_size_row(ui, node, self.node(node).map(|n| self.text_size(&n.site())).unwrap_or(100), &mut sized);
                                 item(ui, "Copy page address", "", Some(Action::CopyUrl(node)));
                                 item(ui, "Open in default browser", "", Some(Action::OpenExternal(node)));
                                 ui.separator();
@@ -350,6 +352,7 @@ impl Tangle {
                                     item(ui, &format!("Close {} cards", self.selected.len()), "Delete", Some(Action::DeleteSelection));
                                 } else if is_page {
                                     item(ui, "Reload", "", Some(Action::Reload(id)));
+                                    text_size_row(ui, id, node.map(|n| self.text_size(&n.site())).unwrap_or(100), &mut sized);
                                     item(ui, "Copy page address", "", Some(Action::CopyUrl(id)));
                                     item(ui, "Open in default browser", "", Some(Action::OpenExternal(id)));
                                     ui.separator();
@@ -397,6 +400,7 @@ impl Tangle {
             out.push(Action::SetColor(id, c));
             close = true;
         }
+        out.extend(sized);
         self.actions.extend(out);
         if let Some((node, url)) = here
             && let Some(f) = self.node(node).and_then(|n| n.browser()).and_then(|b| b.main_frame())
@@ -586,6 +590,9 @@ impl Tangle {
             cmd("Copy page address", "", Action::CopyUrl(id));
             cmd("Open page in default browser", "", Action::OpenExternal(id));
             cmd("Reload page", "", Action::Reload(id));
+            cmd("Larger text", "", Action::TextSize(id, 1));
+            cmd("Smaller text", "", Action::TextSize(id, -1));
+            cmd("Reset text size", "", Action::TextSize(id, 0));
         }
         cmd(
             if self.branch_all { "Turn off: Branch every link" } else { "Turn on: Branch every link" },
@@ -740,6 +747,7 @@ impl Tangle {
         let mut live = self.live_pages;
         let mut minimap = self.show_minimap;
         let mut done = false;
+        let mut reset_sizes = false;
         let modal = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new("Settings").font(FontId::new(18.0, strong())).color(TEXT));
@@ -771,6 +779,20 @@ impl Tangle {
 
                 ui.label("Minimap");
                 ui.checkbox(&mut minimap, "Show it in the corner");
+                ui.end_row();
+
+                ui.label("Text sizes");
+                if self.text_sizes.is_empty() {
+                    ui.label(RichText::new("Every site at 100%").color(DIM));
+                } else {
+                    ui.horizontal(|ui| {
+                        let n = self.text_sizes.len();
+                        ui.label(RichText::new(if n == 1 { "1 site changed".to_string() } else { format!("{n} sites changed") }).color(DIM));
+                        if ui.small_button("Reset all").clicked() {
+                            reset_sizes = true;
+                        }
+                    });
+                }
                 ui.end_row();
 
                 ui.label("Your data");
@@ -805,6 +827,10 @@ impl Tangle {
         }
         if minimap != self.show_minimap {
             self.show_minimap = minimap;
+            changed = true;
+        }
+        if reset_sizes {
+            self.text_sizes.clear();
             changed = true;
         }
         if changed {
@@ -950,6 +976,25 @@ fn list_row(
     p.galley(pos2(inner.min.x + 24.0, rect.center().y - g.size().y / 2.0), g, TEXT);
     p.galley(pos2(rect.max.x - 8.0 - right_g.size().x, rect.center().y - right_g.size().y / 2.0), right_g, DIM);
     resp
+}
+
+/// "Text size  -  100%  +" in a page's menu. Clicking keeps the menu open.
+fn text_size_row(ui: &mut egui::Ui, id: u64, pct: u16, out: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Text size").color(ui.visuals().widgets.inactive.fg_stroke.color));
+        ui.add_space(18.0);
+        if ui.small_button("\u{2212}").on_hover_text("Smaller text for this site").clicked() {
+            out.push(Action::TextSize(id, -1));
+        }
+        let label = ui.add(egui::Button::new(RichText::new(format!("{pct}%")).color(DIM)).frame(false).min_size(vec2(44.0, 0.0)));
+        if label.on_hover_text("Back to 100%").clicked() {
+            out.push(Action::TextSize(id, 0));
+        }
+        if ui.small_button("+").on_hover_text("Larger text for this site").clicked() {
+            out.push(Action::TextSize(id, 1));
+        }
+    });
 }
 
 /// A small square button with a painted icon.

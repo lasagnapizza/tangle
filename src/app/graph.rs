@@ -646,6 +646,31 @@ impl Tangle {
         self.toast(format!("Deleted board \u{201c}{}\u{201d}", ellipsize(&name, 40)), None);
     }
 
+    // ---- stepping, text size, files --------------------------------------
+
+    /// Makes the text of a page's site larger, smaller or normal again.
+    fn change_text_size(&mut self, id: u64, delta: i8) {
+        let Some(site) = self.node(id).filter(|n| n.is_page()).map(|n| n.site()) else { return };
+        if site.is_empty() {
+            return;
+        }
+        let now = self.text_size(&site);
+        let i = TEXT_SIZES.iter().position(|s| *s >= now).unwrap_or(5);
+        let pct = match delta {
+            0 => 100,
+            d if d > 0 => TEXT_SIZES[(i + 1).min(TEXT_SIZES.len() - 1)],
+            _ => TEXT_SIZES[i.saturating_sub(1)],
+        };
+        if pct == 100 {
+            self.text_sizes.remove(&site);
+        } else {
+            self.text_sizes.insert(site.clone(), pct);
+        }
+        self.save_state();
+        self.toasts.retain(|t| !t.text.starts_with("Text size "));
+        self.toast(format!("Text size {pct}% on {site}"), None);
+    }
+
     // ---- actions --------------------------------------------------------
 
     pub(super) fn run_actions(&mut self, ctx: &egui::Context) {
@@ -806,6 +831,7 @@ impl Tangle {
                     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
                     open_external(&dir.to_string_lossy());
                 }
+                Action::TextSize(id, delta) => self.change_text_size(id, delta),
                 Action::Settings => self.settings_open = true,
             }
         }

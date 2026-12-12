@@ -54,6 +54,9 @@ fn set_search_engine(key: &str) {
     let prefix = ENGINES.iter().find(|e| e.0 == key).unwrap_or(&ENGINES[0]).2;
     *SEARCH.write().unwrap_or_else(|e| e.into_inner()) = prefix;
 }
+
+/// Text sizes a page can have, in percent.
+const TEXT_SIZES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 /// A card narrower than this on screen does not need a live page.
 const MIN_LIVE_WIDTH: f32 = 140.0;
 const START_URL: &str = "https://en.wikipedia.org/wiki/Graph_theory";
@@ -321,6 +324,8 @@ enum Action {
     Branch(u64, String),
     OpenUrl(String),
     ShowFile(PathBuf),
+    /// Text size for the page's site: -1 smaller, 1 larger, 0 back to 100%.
+    TextSize(u64, i8),
     Settings,
 }
 
@@ -422,6 +427,7 @@ pub struct Tangle {
     /// Search engine key, live page budget and text sizes, as in state.json.
     search: String,
     live_pages: usize,
+    text_sizes: std::collections::BTreeMap<String, u16>,
     settings_open: bool,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
@@ -496,6 +502,7 @@ impl Tangle {
             graveyard_scroll: HashMap::new(),
             search: state.search.clone(),
             live_pages: state.live_pages,
+            text_sizes: state.text_sizes.clone(),
             settings_open: false,
             favicons: HashMap::new(),
             toasts: Vec::new(),
@@ -541,6 +548,7 @@ impl Tangle {
             minimap: self.show_minimap,
             search: self.search.clone(),
             live_pages: self.live_pages,
+            text_sizes: self.text_sizes.clone(),
         });
     }
 
@@ -560,6 +568,11 @@ impl Tangle {
     /// True while a dialog takes all input (palette, settings, delete confirmation).
     fn modal_open(&self) -> bool {
         self.palette.is_some() || self.confirm_delete.is_some() || self.settings_open
+    }
+
+    /// The text size set for a site, in percent.
+    fn text_size(&self, site: &str) -> u16 {
+        self.text_sizes.get(site).copied().unwrap_or(100)
     }
 
     fn clear_egui_focus(&self) {

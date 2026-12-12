@@ -150,6 +150,12 @@ impl Tangle {
         let dsf = self.target_dsf();
         let view = self.canvas.expand(120.0);
         let mut waiting = Vec::new();
+        // Chromium zoom levels are powers of 1.2: 100% is 0.
+        let levels: Vec<f64> = self
+            .nodes
+            .iter()
+            .map(|n| (self.text_size(&n.site()) as f64 / 100.0).ln() / 1.2f64.ln())
+            .collect();
         for i in 0..self.nodes.len() {
             let screen = self.rect_w2s(self.nodes[i].full());
             let visible = screen.intersects(view);
@@ -158,6 +164,9 @@ impl Tangle {
                 node.last_visible = now;
             }
             if let Some(host) = node.host() {
+                if (host.zoom_level() - levels[i]).abs() > 0.001 {
+                    host.set_zoom_level(levels[i]);
+                }
                 if visible && node.hidden {
                     host.was_hidden(0);
                     node.hidden = false;

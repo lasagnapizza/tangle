@@ -326,6 +326,8 @@ enum Action {
     ShowFile(PathBuf),
     /// A card on another board: switch there and fly to it.
     OpenCard(u64, u64),
+    /// Tab and Shift+Tab: the next (true) or previous card in outline order.
+    Step(bool),
     /// Text size for the page's site: -1 smaller, 1 larger, 0 back to 100%.
     TextSize(u64, i8),
     Settings,
@@ -720,6 +722,9 @@ impl eframe::App for Tangle {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // App shortcuts win over pages.
         let page_has_keys = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
+        // Tab steps through cards when nothing else wants it (egui would move
+        // its own focus to the toolbar instead).
+        let canvas_has_keys = !page_has_keys && !self.modal_open() && ctx.memory(|m| m.focused().is_none());
         let mut actions = Vec::new();
         raw.events.retain(|e| {
             let Event::Key { key, pressed, modifiers, .. } = e else { return true };
@@ -739,6 +744,8 @@ impl eframe::App for Tangle {
                     Key::Comma => Some(Action::Settings),
                     _ => None,
                 }
+            } else if *key == Key::Tab && canvas_has_keys && !modifiers.alt {
+                Some(Action::Step(!modifiers.shift))
             } else if modifiers.alt && page_has_keys {
                 match key {
                     Key::ArrowLeft => self.focused.map(Action::Back),

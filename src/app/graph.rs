@@ -648,6 +648,22 @@ impl Tangle {
 
     // ---- stepping, text size, files --------------------------------------
 
+    /// Selects the next or previous card in outline order and brings it into view.
+    fn step(&mut self, forward: bool) {
+        let order: Vec<u64> = self.outline().into_iter().map(|(_, id)| id).collect();
+        if order.is_empty() {
+            return;
+        }
+        let current = self.active().and_then(|id| order.iter().position(|o| *o == id));
+        let next = match (current, forward) {
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+            (Some(i), true) => (i + 1) % order.len(),
+            (Some(i), false) => (i + order.len() - 1) % order.len(),
+        };
+        self.actions.push(Action::FlyTo(order[next]));
+    }
+
     /// Makes the text of a page's site larger, smaller or normal again.
     fn change_text_size(&mut self, id: u64, delta: i8) {
         let Some(site) = self.node(id).filter(|n| n.is_page()).map(|n| n.site()) else { return };
@@ -850,6 +866,7 @@ impl Tangle {
                     self.fit_on_open = false;
                     self.actions.push(Action::FlyTo(id));
                 }
+                Action::Step(forward) => self.step(forward),
                 Action::TextSize(id, delta) => self.change_text_size(id, delta),
                 Action::Settings => self.settings_open = true,
             }

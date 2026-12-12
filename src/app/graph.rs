@@ -42,7 +42,7 @@ impl Tangle {
         node.url = url.to_string();
         node.dsf = self.target_dsf();
         node.page = Some(page.unwrap_or_else(|| {
-            browser::open(url, (size.x as i32, size.y as i32), node.dsf, self.branch_all)
+            browser::open(url, (size.x as i32, size.y as i32), node.dsf, self.branch_all, None)
         }));
         node.loading = true;
         self.nodes.push(node);
@@ -117,6 +117,7 @@ impl Tangle {
             if let Some(img) = node.last_image {
                 self.graveyard.insert(id, img);
             }
+            self.graveyard_scroll.insert(id, node.scroll);
         }
         self.edges.retain(|(a, b)| *a != id && *b != id);
         self.selected.retain(|s| *s != id);
@@ -345,7 +346,12 @@ impl Tangle {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            nodes: self.nodes.iter().map(|n| n.saved()).collect(),
+            // Scrolling a page is not an edit: leave it out, so it never makes an undo step.
+            nodes: self
+                .nodes
+                .iter()
+                .map(|n| SavedNode { scroll: [0.0, 0.0], ..n.saved() })
+                .collect(),
             edges: self.edges.clone(),
         }
     }
@@ -421,6 +427,9 @@ impl Tangle {
                 None => {
                     // Back from the dead: asleep, showing its last picture.
                     let mut n = Node::from_saved(s);
+                    if let Some(scroll) = self.graveyard_scroll.remove(&s.id) {
+                        n.scroll = scroll;
+                    }
                     let image = self.graveyard.remove(&s.id).or_else(|| store::load_thumb(self.board, s.id).map(Arc::new));
                     if let Some(img) = image {
                         n.texture = Some(self.ctx.load_texture(
@@ -566,6 +575,7 @@ impl Tangle {
         self.undo.clear();
         self.redo.clear();
         self.graveyard.clear();
+        self.graveyard_scroll.clear();
         self.selected.clear();
         self.selected_edge = None;
         self.focused = None;
@@ -825,6 +835,7 @@ pub(super) fn write_welcome_board(id: u64) {
         color,
         pos,
         size: [400.0, h],
+        scroll: [0.0, 0.0],
     };
     let board = SavedBoard {
         name: "Welcome".into(),
@@ -849,6 +860,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 color: 0,
                 pos: [560.0, -40.0],
                 size: [1024.0, 720.0],
+                scroll: [0.0, 0.0],
             },
             note(
                 3,

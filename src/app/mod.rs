@@ -97,6 +97,8 @@ struct Node {
     /// The favicon address last asked for, so it is fetched once.
     favicon_url: Option<String>,
     find: Option<(i32, i32)>,
+    /// Where the page is scrolled to (CSS pixels), kept while it sleeps.
+    scroll: (f32, f32),
 }
 
 impl Node {
@@ -125,6 +127,7 @@ impl Node {
             dsf: 1.0,
             favicon_url: None,
             find: None,
+            scroll: (0.0, 0.0),
         }
     }
 
@@ -134,6 +137,7 @@ impl Node {
         n.title = s.title.clone();
         n.text = s.text.clone();
         n.color = s.color;
+        n.scroll = (s.scroll[0], s.scroll[1]);
         n
     }
 
@@ -147,6 +151,7 @@ impl Node {
             color: self.color,
             pos: [self.pos.x, self.pos.y],
             size: [self.size.x, self.size.y],
+            scroll: [self.scroll.0, self.scroll.1],
         }
     }
 
@@ -392,6 +397,8 @@ pub struct Tangle {
     redo: Vec<Snapshot>,
     /// Last frames of cards that were closed, so undo brings their picture back.
     graveyard: HashMap<u64, Arc<egui::ColorImage>>,
+    /// Scroll positions of closed pages, for the same reason.
+    graveyard_scroll: HashMap<u64, (f32, f32)>,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
     palette: Option<Palette>,
@@ -462,6 +469,7 @@ impl Tangle {
             undo: Vec::new(),
             redo: Vec::new(),
             graveyard: HashMap::new(),
+            graveyard_scroll: HashMap::new(),
             favicons: HashMap::new(),
             toasts: Vec::new(),
             palette: None,

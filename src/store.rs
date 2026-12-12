@@ -51,10 +51,17 @@ pub struct SavedNode {
     pub color: u8,
     pub pos: [f32; 2],
     pub size: [f32; 2],
+    /// Where a page was scrolled to, in CSS pixels.
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub scroll: [f32; 2],
 }
 
 fn is_zero(v: &u8) -> bool {
     *v == 0
+}
+
+fn is_origin(v: &[f32; 2]) -> bool {
+    v[0] == 0.0 && v[1] == 0.0
 }
 
 #[derive(Serialize, Deserialize, Default)]

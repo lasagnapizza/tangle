@@ -48,6 +48,10 @@ pub struct PageState {
     pub favicon_image: Option<egui::ColorImage>,
     /// Find in page: (active match, match count).
     pub find: Option<(i32, i32)>,
+    /// Where the page is scrolled to, as the page last reported it.
+    pub scroll: Option<(f32, f32)>,
+    /// Scroll to put the page back to once it has loaded (a page waking up).
+    pub restore_scroll: Option<(f32, f32)>,
     downloads_done: std::collections::HashSet<u32>,
 }
 
@@ -76,15 +80,19 @@ impl PageState {
             favicon_url: None,
             favicon_image: None,
             find: None,
+            scroll: None,
+            restore_scroll: None,
             downloads_done: Default::default(),
         }
     }
 }
 
-/// Creates a live browser for `url` and returns its shared state.
-pub fn open(url: &str, size: (i32, i32), dsf: f32, branch_all: bool) -> Shared {
+/// Creates a live browser for `url` and returns its shared state. `scroll`
+/// puts the page back where it was, once it has loaded.
+pub fn open(url: &str, size: (i32, i32), dsf: f32, branch_all: bool, scroll: Option<(f32, f32)>) -> Shared {
     let mut st = PageState::new(url, size, dsf);
     st.branch_all = branch_all;
+    st.restore_scroll = scroll.filter(|s| s.0 > 0.0 || s.1 > 0.0);
     let state = Rc::new(RefCell::new(st));
     let window_info = WindowInfo {
         windowless_rendering_enabled: 1,
@@ -315,8 +323,17 @@ wrap_display_handler! {
             _source: Option<&CefString>,
             _line: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
+            let message = cef_str(message);
+            // The scroll reporter injected in on_load_end talks through the console.
+            if let Some(rest) = message.strip_prefix(SCROLL_TAG) {
+                let mut it = rest.split(' ').filter_map(|v| v.parse::<f32>().ok());
+                if let (Some(x), Some(y)) = (it.next(), it.next()) {
+                    self.h.with(|s| s.scroll = Some((x, y)));
+                }
+                return 1;
+            }
             if crate::app::debug() {
-                eprintln!("tangle: console {}", cef_str(message));
+                eprintln!("tangle: console {message}");
             }
             0
         }
@@ -426,21 +443,47 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            // A new document starts at the top, unless we are about to put it back.
+            if frame.is_some_and(|f| f.is_main() == 1) {
+                self.h.with(|s| {
+                    if s.restore_scroll.is_none() {
+                        s.scroll = Some((0.0, 0.0));
+                    }
+                });
+            }
+        }
+
         fn on_load_end(
             &self,
             _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _http_status_code: ::std::os::raw::c_int,
         ) {
-            if !crate::app::debug() {
-                return;
+            let Some(f) = frame.filter(|f| f.is_main() == 1) else { return };
+            // Report the scroll position when scrolling settles, so a page that
+            // goes to sleep (or the app that quits) can come back to it.
+            let mut js = format!(
+                "(() => {{ if (window.__tangleScroll) return; window.__tangleScroll = 1; let t; \
+                 addEventListener('scroll', () => {{ clearTimeout(t); t = setTimeout(() => \
+                 console.log('{SCROLL_TAG}' + Math.round(scrollX) + ' ' + Math.round(scrollY)), 300); }}, {{ passive: true }}); }})();"
+            );
+            if let Some(Some((x, y))) = self.h.with(|s| s.restore_scroll.take()) {
+                // Again a little later, for pages that grow after load, unless the
+                // reader has scrolled in the meantime.
+                js.push_str(&format!(
+                    "scrollTo({x}, {y}); setTimeout(() => {{ if (scrollY < 2) scrollTo({x}, {y}); }}, 700);"
+                ));
             }
-            if let Some(f) = frame
-                && f.is_main() == 1
-            {
-                let js = "addEventListener('mousedown', e => console.log('mousedown', e.button, e.clientX, e.clientY, innerWidth, innerHeight, devicePixelRatio, (e.target.closest('a')||{}).href, document.elementsFromPoint(e.clientX, e.clientY).slice(0,4).map(x => x.tagName + '.' + x.className).join(' > '), scrollY), true)";
-                f.execute_java_script(Some(&CefString::from(js)), None, 0);
+            if crate::app::debug() {
+                js.push_str("addEventListener('mousedown', e => console.log('mousedown', e.button, e.clientX, e.clientY, innerWidth, innerHeight, devicePixelRatio, (e.target.closest('a')||{}).href, scrollY), true);");
             }
+            f.execute_java_script(Some(&CefString::from(js.as_str())), None, 0);
         }
 
         fn on_loading_state_change(
@@ -674,3 +717,6 @@ wrap_app! {
 pub fn build_app() -> cef::App {
     TangleApp::new()
 }
+
+/// Prefix of the console messages the scroll reporter sends.
+const SCROLL_TAG: &str = "\u{1}tangle-scroll ";

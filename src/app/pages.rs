@@ -32,6 +32,12 @@ impl Tangle {
                 favicons.push((node.site(), img));
             }
             node.find = s.find;
+            if let Some(scroll) = s.scroll
+                && scroll != node.scroll
+            {
+                node.scroll = scroll;
+                self.dirty = true;
+            }
             node.loading = s.loading;
             node.can_back = s.can_back;
             node.can_forward = s.can_forward;
@@ -188,6 +194,7 @@ impl Tangle {
                     (node.size.x as i32, node.size.y as i32),
                     dsf,
                     branch_all,
+                    Some(node.scroll),
                 ));
                 node.waking = node.texture.is_some();
                 node.hidden = false;

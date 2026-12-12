@@ -334,6 +334,16 @@ impl Tangle {
             let bar = Rect::from_min_max(pos2(x0.max(header.min.x), content.min.y - 2.0), pos2((x0 + w).min(header.max.x), content.min.y));
             painter.rect_filled(bar, 0.0, ACCENT);
         }
+        // The address of the link under the pointer, like a browser's status bar.
+        if !node.status.is_empty() && self.hover_page == Some(node.id) && content.width() > 160.0 {
+            let mut job = LayoutJob::simple_singleline(node.status.clone(), FontId::proportional(12.0), Color32::from_rgb(214, 218, 226));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((content.width() * 0.7).max(80.0));
+            let g = painter.layout_job(job);
+            let r = Rect::from_min_size(pos2(content.min.x + 6.0, content.max.y - g.size().y - 14.0), g.size() + vec2(14.0, 8.0));
+            painter.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(24, 27, 34, 238));
+            painter.rect_stroke(r, 6.0, Stroke::new(1.0, CARD_EDGE), StrokeKind::Inside);
+            painter.galley(r.min + vec2(7.0, 4.0), g, TEXT);
+        }
     }
 
     fn draw_note(&self, painter: &egui::Painter, node: &Node, full: Rect, radius: f32) {

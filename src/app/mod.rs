@@ -99,6 +99,8 @@ struct Node {
     find: Option<(i32, i32)>,
     /// Where the page is scrolled to (CSS pixels), kept while it sleeps.
     scroll: (f32, f32),
+    /// The address of the link under the pointer.
+    status: String,
 }
 
 impl Node {
@@ -128,6 +130,7 @@ impl Node {
             favicon_url: None,
             find: None,
             scroll: (0.0, 0.0),
+            status: String::new(),
         }
     }
 

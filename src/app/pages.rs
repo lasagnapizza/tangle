@@ -32,6 +32,9 @@ impl Tangle {
                 favicons.push((node.site(), img));
             }
             node.find = s.find;
+            if s.status != node.status {
+                node.status = s.status.clone();
+            }
             if let Some(scroll) = s.scroll
                 && scroll != node.scroll
             {

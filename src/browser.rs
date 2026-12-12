@@ -48,6 +48,8 @@ pub struct PageState {
     pub favicon_image: Option<egui::ColorImage>,
     /// Find in page: (active match, match count).
     pub find: Option<(i32, i32)>,
+    /// Chromium's status text: the address of the link under the pointer.
+    pub status: String,
     /// Where the page is scrolled to, as the page last reported it.
     pub scroll: Option<(f32, f32)>,
     /// Scroll to put the page back to once it has loaded (a page waking up).
@@ -80,6 +82,7 @@ impl PageState {
             favicon_url: None,
             favicon_image: None,
             find: None,
+            status: String::new(),
             scroll: None,
             restore_scroll: None,
             downloads_done: Default::default(),
@@ -313,6 +316,11 @@ wrap_display_handler! {
             if let Some(url) = first {
                 self.h.with(|s| s.favicon_url = Some(url));
             }
+        }
+
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            let text = cef_str(value);
+            self.h.with(|s| s.status = text);
         }
 
         fn on_console_message(

@@ -48,7 +48,7 @@ impl Tangle {
                 } else {
                     "Search or type an address"
                 };
-                let width = (ui.available_width() - 470.0).clamp(220.0, 640.0);
+                let width = (ui.available_width() - 504.0).clamp(220.0, 640.0);
                 let edit = egui::TextEdit::singleline(&mut self.url_text)
                     .id(self.url_bar)
                     .hint_text(hint)
@@ -94,6 +94,19 @@ impl Tangle {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let gear = icon_button(ui, self.settings_open, |p, r, c| {
+                        let center = r.center();
+                        for k in 0..8 {
+                            let a = k as f32 * std::f32::consts::TAU / 8.0;
+                            let d = vec2(a.cos(), a.sin());
+                            p.line_segment([center + d * 5.0, center + d * 7.5], Stroke::new(2.2, c));
+                        }
+                        p.circle_stroke(center, 5.0, Stroke::new(1.6, c));
+                        p.circle_filled(center, 1.6, c);
+                    });
+                    if gear.on_hover_text("Settings  (Ctrl+,)").clicked() {
+                        self.actions.push(Action::Settings);
+                    }
                     let zoom = ui
                         .add(egui::Button::new(RichText::new(format!("{:.0}%", self.zoom * 100.0)).color(DIM)).frame(false))
                         .on_hover_text("Click: fit the board (Ctrl+0)\nRight-click: 100% (Ctrl+1)");
@@ -584,6 +597,7 @@ impl Tangle {
         cmd("Copy board as Markdown", "", Action::CopyMarkdown);
         cmd("Rename board", "", Action::RenameBoard(self.board));
         cmd("Delete board\u{2026}", "", Action::DeleteBoard(self.board));
+        cmd("Settings\u{2026}", "Ctrl+,", Action::Settings);
         cmd("Undo", "Ctrl+Z", Action::Undo);
         cmd("Redo", "Ctrl+Shift+Z", Action::Redo);
         cmd("Select all cards", "Ctrl+A", Action::SelectAll);
@@ -601,11 +615,11 @@ impl Tangle {
             })
             .collect();
         scored.sort_by(|a, b| b.score.cmp(&a.score));
-        let url = to_url(q);
-        let looks_like_address = !url.starts_with("https://duckduckgo.com/");
+        let looks_like_address = address(q).is_some();
+        let engine = ENGINES.iter().find(|e| e.0 == self.search).unwrap_or(&ENGINES[0]).1;
         let web = Entry {
             icon: EntryIcon::Web,
-            label: if looks_like_address { format!("Open {q}") } else { format!("Search the web for \u{201c}{q}\u{201d}") },
+            label: if looks_like_address { format!("Open {q}") } else { format!("Search {engine} for \u{201c}{q}\u{201d}") },
             detail: "New page".into(),
             action: Action::OpenUrl(q.to_string()),
             score: 0,
@@ -717,6 +731,89 @@ impl Tangle {
     }
 
     // ---- dialogs --------------------------------------------------------
+
+    pub(super) fn draw_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut search = self.search.clone();
+        let mut live = self.live_pages;
+        let mut minimap = self.show_minimap;
+        let mut done = false;
+        let modal = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Settings").font(FontId::new(18.0, strong())).color(TEXT));
+            ui.add_space(10.0);
+            egui::Grid::new("settings-grid").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+                ui.label("Search with");
+                let name = ENGINES.iter().find(|e| e.0 == search).unwrap_or(&ENGINES[0]).1;
+                egui::ComboBox::from_id_salt("search-engine").selected_text(name).width(200.0).show_ui(ui, |ui| {
+                    for (key, name, _) in ENGINES {
+                        ui.selectable_value(&mut search, key.to_string(), name);
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Pages kept awake");
+                ui.vertical(|ui| {
+                    ui.set_max_width(250.0);
+                    ui.add(egui::Slider::new(&mut live, 2..=16));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("More stay ready to use, fewer use less memory. The rest show their last picture until you come back.")
+                                .size(12.0)
+                                .color(DIM),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.end_row();
+
+                ui.label("Minimap");
+                ui.checkbox(&mut minimap, "Show it in the corner");
+                ui.end_row();
+
+                ui.label("Your data");
+                ui.scope(|ui| {
+                    ui.set_max_width(250.0);
+                    ui.add(egui::Label::new(RichText::new(store::data_dir().display().to_string()).color(DIM).size(12.5)).selectable(true).wrap());
+                });
+                ui.end_row();
+            });
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Done").clicked() {
+                    done = true;
+                }
+            });
+        });
+        if modal.should_close() {
+            done = true;
+        }
+        let mut changed = false;
+        if search != self.search {
+            set_search_engine(&search);
+            self.search = search;
+            changed = true;
+        }
+        if live != self.live_pages {
+            self.live_pages = live;
+            if std::env::var_os("TANGLE_MAX_LIVE").is_none() {
+                LIVE.store(live, std::sync::atomic::Ordering::Relaxed);
+            }
+            changed = true;
+        }
+        if minimap != self.show_minimap {
+            self.show_minimap = minimap;
+            changed = true;
+        }
+        if changed {
+            self.save_state();
+        }
+        if done {
+            self.settings_open = false;
+        }
+    }
 
     pub(super) fn draw_confirm(&mut self, ctx: &egui::Context) {
         let Some(id) = self.confirm_delete else { return };

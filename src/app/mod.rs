@@ -31,12 +31,28 @@ const NOTE_MIN: Vec2 = vec2(180.0, 90.0);
 /// Note text size in world units.
 const NOTE_FONT: f32 = 17.0;
 
-/// Most browsers kept alive at once (TANGLE_MAX_LIVE overrides). The rest show their last frame.
+/// Most browsers kept alive at once (Settings, or TANGLE_MAX_LIVE). The rest show their last frame.
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(6);
+
 fn max_live() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        std::env::var("TANGLE_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(6).max(1)
-    })
+    LIVE.load(std::sync::atomic::Ordering::Relaxed).max(1)
+}
+
+/// Search engines the address bar can use: (key, name, address before the query).
+const ENGINES: [(&str, &str, &str); 6] = [
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("google", "Google", "https://www.google.com/search?q="),
+    ("bing", "Bing", "https://www.bing.com/search?q="),
+    ("brave", "Brave Search", "https://search.brave.com/search?q="),
+    ("kagi", "Kagi", "https://kagi.com/search?q="),
+    ("startpage", "Startpage", "https://www.startpage.com/do/search?q="),
+];
+
+static SEARCH: std::sync::RwLock<&'static str> = std::sync::RwLock::new("https://duckduckgo.com/?q=");
+
+fn set_search_engine(key: &str) {
+    let prefix = ENGINES.iter().find(|e| e.0 == key).unwrap_or(&ENGINES[0]).2;
+    *SEARCH.write().unwrap_or_else(|e| e.into_inner()) = prefix;
 }
 /// A card narrower than this on screen does not need a live page.
 const MIN_LIVE_WIDTH: f32 = 140.0;
@@ -305,6 +321,7 @@ enum Action {
     Branch(u64, String),
     OpenUrl(String),
     ShowFile(PathBuf),
+    Settings,
 }
 
 /// The cards and links of a board, for undo.
@@ -402,6 +419,10 @@ pub struct Tangle {
     graveyard: HashMap<u64, Arc<egui::ColorImage>>,
     /// Scroll positions of closed pages, for the same reason.
     graveyard_scroll: HashMap<u64, (f32, f32)>,
+    /// Search engine key, live page budget and text sizes, as in state.json.
+    search: String,
+    live_pages: usize,
+    settings_open: bool,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
     palette: Option<Palette>,
@@ -473,6 +494,9 @@ impl Tangle {
             redo: Vec::new(),
             graveyard: HashMap::new(),
             graveyard_scroll: HashMap::new(),
+            search: state.search.clone(),
+            live_pages: state.live_pages,
+            settings_open: false,
             favicons: HashMap::new(),
             toasts: Vec::new(),
             palette: None,
@@ -491,6 +515,10 @@ impl Tangle {
             now: 0.0,
             ctx,
         };
+
+        set_search_engine(&app.search);
+        let env_live = std::env::var("TANGLE_MAX_LIVE").ok().and_then(|v| v.parse::<usize>().ok());
+        LIVE.store(env_live.unwrap_or(app.live_pages).clamp(1, 32), std::sync::atomic::Ordering::Relaxed);
 
         app.boards = store::list_boards();
         if app.boards.is_empty() {
@@ -511,6 +539,8 @@ impl Tangle {
             board: self.board,
             sidebar: self.show_sidebar,
             minimap: self.show_minimap,
+            search: self.search.clone(),
+            live_pages: self.live_pages,
         });
     }
 
@@ -527,9 +557,9 @@ impl Tangle {
         }
     }
 
-    /// True while a dialog takes all input (palette, delete confirmation).
+    /// True while a dialog takes all input (palette, settings, delete confirmation).
     fn modal_open(&self) -> bool {
-        self.palette.is_some() || self.confirm_delete.is_some()
+        self.palette.is_some() || self.confirm_delete.is_some() || self.settings_open
     }
 
     fn clear_egui_focus(&self) {
@@ -548,16 +578,21 @@ pub fn debug() -> bool {
 
 /// Turns address-bar text into a URL: a search unless it looks like an address.
 fn to_url(text: &str) -> String {
+    address(text).unwrap_or_else(|| search_url(text))
+}
+
+/// The URL that text names, when it looks like an address or a file path.
+fn address(text: &str) -> Option<String> {
     let t = text.trim();
     if t.contains("://") || t.starts_with("about:") || t.starts_with("data:") || t.starts_with("file:") {
-        return t.to_string();
+        return Some(t.to_string());
     }
     if t.starts_with('/') || t.starts_with("~/") {
         let path = match t.strip_prefix("~/") {
             Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
             None => std::path::PathBuf::from(t),
         };
-        return format!("file://{}", path.display());
+        return Some(crate::browser::file_url(&path));
     }
     if !t.contains(' ') && (t.contains('.') || t.contains(':') || t.starts_with("localhost")) {
         // Local and LAN servers rarely speak TLS.
@@ -567,9 +602,15 @@ fn to_url(text: &str) -> String {
             || name.ends_with(".local")
             || name.ends_with(".localhost")
             || name.parse::<std::net::Ipv4Addr>().is_ok();
-        return format!("{}://{t}", if local { "http" } else { "https" });
+        return Some(format!("{}://{t}", if local { "http" } else { "https" }));
     }
-    let q: String = t
+    None
+}
+
+/// A web search for text, with the chosen search engine.
+fn search_url(text: &str) -> String {
+    let q: String = text
+        .trim()
         .bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -577,7 +618,8 @@ fn to_url(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    format!("https://duckduckgo.com/?q={q}")
+    let prefix = *SEARCH.read().unwrap_or_else(|e| e.into_inner());
+    format!("{prefix}{q}")
 }
 
 /// Opens a URL or file with the system's default handler.
@@ -677,6 +719,7 @@ impl eframe::App for Tangle {
                     Key::Num1 => Some(Action::ZoomActual),
                     Key::Equals | Key::Plus => Some(Action::ZoomIn),
                     Key::Minus => Some(Action::ZoomOut),
+                    Key::Comma => Some(Action::Settings),
                     _ => None,
                 }
             } else if modifiers.alt && page_has_keys {
@@ -790,6 +833,7 @@ impl eframe::App for Tangle {
         self.draw_find(&ctx);
         self.draw_toasts(&ctx, now);
         self.draw_palette(&ctx);
+        self.draw_settings(&ctx);
         self.draw_confirm(&ctx);
         self.run_actions(&ctx);
 
@@ -835,6 +879,7 @@ mod tests {
         assert_eq!(to_url("printer.local/status"), "http://printer.local/status");
         assert_eq!(to_url("https://x.org"), "https://x.org");
         assert_eq!(to_url("/tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(to_url("/tmp/my notes#2.html"), "file:///tmp/my%20notes%232.html");
         assert_eq!(to_url("graph theory"), "https://duckduckgo.com/?q=graph+theory");
         assert_eq!(to_url("rust"), "https://duckduckgo.com/?q=rust");
     }

@@ -806,6 +806,7 @@ impl Tangle {
                     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
                     open_external(&dir.to_string_lossy());
                 }
+                Action::Settings => self.settings_open = true,
             }
         }
     }

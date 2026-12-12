@@ -64,17 +64,43 @@ fn is_origin(v: &[f32; 2]) -> bool {
     v[0] == 0.0 && v[1] == 0.0
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct AppState {
     pub board: u64,
     #[serde(default = "yes")]
     pub sidebar: bool,
     #[serde(default = "yes")]
     pub minimap: bool,
+    /// Search engine key (see app::ENGINES).
+    #[serde(default = "default_search")]
+    pub search: String,
+    /// Most pages kept live at once.
+    #[serde(default = "default_live")]
+    pub live_pages: usize,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            board: 0,
+            sidebar: true,
+            minimap: true,
+            search: default_search(),
+            live_pages: default_live(),
+        }
+    }
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_search() -> String {
+    "duckduckgo".into()
+}
+
+fn default_live() -> usize {
+    6
 }
 
 /// A board as the sidebar lists it.
@@ -143,7 +169,7 @@ pub fn load_state() -> AppState {
     std::fs::read_to_string(data_dir().join("state.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(AppState { board: 0, sidebar: true, minimap: true })
+        .unwrap_or_default()
 }
 
 pub fn save_state(state: &AppState) {

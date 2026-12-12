@@ -331,6 +331,8 @@ enum Action {
     /// Text size for the page's site: -1 smaller, 1 larger, 0 back to 100%.
     TextSize(u64, i8),
     Settings,
+    /// Files dropped on the canvas, at this world position.
+    OpenFiles(Vec<PathBuf>, Pos2),
 }
 
 /// The cards and links of a board, for undo.
@@ -435,6 +437,8 @@ pub struct Tangle {
     live_pages: usize,
     text_sizes: std::collections::BTreeMap<String, u16>,
     settings_open: bool,
+    /// Files are being dragged over the window.
+    files_hovering: bool,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
     palette: Option<Palette>,
@@ -510,6 +514,7 @@ impl Tangle {
             live_pages: state.live_pages,
             text_sizes: state.text_sizes.clone(),
             settings_open: false,
+            files_hovering: false,
             favicons: HashMap::new(),
             toasts: Vec::new(),
             palette: None,
@@ -801,6 +806,16 @@ impl eframe::App for Tangle {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        // Files dropped on the window open as pages where they landed.
+        let (hovering, dropped, drop_at) = ctx.input(|i| {
+            let files: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect();
+            (!i.raw.hovered_files.is_empty(), files, i.pointer.hover_pos())
+        });
+        self.files_hovering = hovering;
+        if !dropped.is_empty() {
+            let at = drop_at.filter(|p| self.canvas.contains(*p)).unwrap_or(self.canvas.center());
+            self.actions.push(Action::OpenFiles(dropped, self.s2w(at)));
+        }
 
         let title = format!("{} - tangle", self.board_name);
         if title != self.title_sent {
@@ -859,6 +874,7 @@ impl eframe::App for Tangle {
         self.draw_palette(&ctx);
         self.draw_settings(&ctx);
         self.draw_confirm(&ctx);
+        self.draw_drop_hint(&ctx);
         self.run_actions(&ctx);
 
         // The graph is saved within a few seconds of a change; page snapshots every 20 s.

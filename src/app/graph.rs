@@ -687,6 +687,33 @@ impl Tangle {
         self.toast(format!("Text size {pct}% on {site}"), None);
     }
 
+    /// Opens files as pages around a world point.
+    fn open_files(&mut self, paths: &[PathBuf], at: Pos2) {
+        if paths.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let mut ids = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            let url = browser::file_url(path);
+            let pos = at - (DEFAULT_SIZE + vec2(0.0, HEADER)) / 2.0 + vec2(48.0, 48.0) * i as f32;
+            ids.push(self.add_page(pos, DEFAULT_SIZE, &url, None));
+        }
+        self.selected = ids.clone();
+        if let Some(&last) = ids.last() {
+            self.raise(last);
+        }
+        // One file is ready to read, like any new page; several are a selection.
+        self.focus(if ids.len() == 1 { Some(ids[0]) } else { None });
+        let bounds = ids.iter().filter_map(|id| self.node(*id)).map(|n| n.full()).reduce(|a, b| a.union(b));
+        if let Some(r) = bounds {
+            self.fly_to_rect(r, 1.0);
+        }
+        if ids.len() > 1 {
+            self.toast(format!("Opened {} files", ids.len()), Some(("Undo", Action::Undo)));
+        }
+    }
+
     // ---- actions --------------------------------------------------------
 
     pub(super) fn run_actions(&mut self, ctx: &egui::Context) {
@@ -869,6 +896,7 @@ impl Tangle {
                 Action::Step(forward) => self.step(forward),
                 Action::TextSize(id, delta) => self.change_text_size(id, delta),
                 Action::Settings => self.settings_open = true,
+                Action::OpenFiles(paths, at) => self.open_files(&paths, at),
             }
         }
     }

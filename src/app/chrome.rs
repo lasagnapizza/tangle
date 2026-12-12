@@ -877,6 +877,23 @@ impl Tangle {
         }
     }
 
+    /// While files are dragged over the window: say what dropping them does.
+    pub(super) fn draw_drop_hint(&self, ctx: &egui::Context) {
+        if !self.files_hovering {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop-hint")));
+        painter.rect_filled(self.canvas, 0.0, Color32::from_black_alpha(120));
+        painter.rect_stroke(self.canvas.shrink(10.0), 12.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        painter.text(
+            self.canvas.center(),
+            Align2::CENTER_CENTER,
+            "Drop to open as cards",
+            FontId::new(22.0, strong()),
+            TEXT,
+        );
+    }
+
     pub(super) fn draw_confirm(&mut self, ctx: &egui::Context) {
         let Some(id) = self.confirm_delete else { return };
         let Some(info) = self.boards.iter().find(|b| b.id == id).cloned() else {

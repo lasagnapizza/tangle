@@ -896,6 +896,13 @@ impl Tangle {
                 Action::Step(forward) => self.step(forward),
                 Action::TextSize(id, delta) => self.change_text_size(id, delta),
                 Action::Settings => self.settings_open = true,
+                Action::WelcomeBoard => {
+                    let id = store::new_board_id();
+                    write_welcome_board(id);
+                    self.unload_board();
+                    self.boards = store::list_boards();
+                    self.load_board(id);
+                }
                 Action::OpenFiles(paths, at) => self.open_files(&paths, at),
             }
         }

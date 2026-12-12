@@ -638,6 +638,7 @@ impl Tangle {
         cmd("Rename board", "", Action::RenameBoard(self.board));
         cmd("Delete board\u{2026}", "", Action::DeleteBoard(self.board));
         cmd("Settings\u{2026}", "Ctrl+,", Action::Settings);
+        cmd("Show the welcome board", "", Action::WelcomeBoard);
         cmd("Next card", "Tab", Action::Step(true));
         cmd("Previous card", "Shift+Tab", Action::Step(false));
         cmd("Undo", "Ctrl+Z", Action::Undo);

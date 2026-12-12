@@ -331,6 +331,7 @@ enum Action {
     /// Text size for the page's site: -1 smaller, 1 larger, 0 back to 100%.
     TextSize(u64, i8),
     Settings,
+    WelcomeBoard,
     /// Files dropped on the canvas, at this world position.
     OpenFiles(Vec<PathBuf>, Pos2),
 }

@@ -1,5 +1,6 @@
 mod app;
 mod browser;
+mod icon;
 mod keys;
 mod store;
 
@@ -7,6 +8,19 @@ use cef::{args::Args, *};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // `tangle --write-icon icon.png` writes the app icon, for installers.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("--write-icon") {
+        let path = argv.get(2).map(String::as_str).unwrap_or("tangle.png");
+        return match icon::write_png(std::path::Path::new(path), 256) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tangle: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 
     let args = Args::new();
@@ -56,7 +70,9 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title("tangle")
             .with_app_id("tangle")
-            .with_inner_size([1440.0, 900.0]),
+            .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(128), width: 128, height: 128 }))
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
     let result = eframe::run_native(

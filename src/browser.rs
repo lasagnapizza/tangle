@@ -17,6 +17,8 @@ pub enum PageRequest {
     Adopt(Shared),
     /// The user right-clicked; `link` is empty when it was not on a link.
     ContextMenu { link: String },
+    /// A download started (`done` false) or finished (`done` true).
+    Download { path: std::path::PathBuf, done: bool },
 }
 
 pub struct PageState {
@@ -40,6 +42,13 @@ pub struct PageState {
     pub requests: Vec<PageRequest>,
     pub browser: Option<cef::Browser>,
     pub closed: bool,
+    /// The page's favicon address, once Chromium knows it.
+    pub favicon_url: Option<String>,
+    /// The downloaded favicon, waiting for the app to pick it up.
+    pub favicon_image: Option<egui::ColorImage>,
+    /// Find in page: (active match, match count).
+    pub find: Option<(i32, i32)>,
+    downloads_done: std::collections::HashSet<u32>,
 }
 
 pub type Shared = Rc<RefCell<PageState>>;
@@ -64,6 +73,10 @@ impl PageState {
             requests: Vec::new(),
             browser: None,
             closed: false,
+            favicon_url: None,
+            favicon_image: None,
+            find: None,
+            downloads_done: Default::default(),
         }
     }
 }
@@ -103,8 +116,19 @@ fn make_client(state: Shared) -> Client {
         PageLife::new(h.clone()),
         PageLoad::new(h.clone()),
         PageRequestHandler::new(h.clone()),
-        PageMenu::new(h),
+        PageMenu::new(h.clone()),
+        PageFind::new(h.clone()),
+        PageDownload::new(h),
     )
+}
+
+/// Asks Chromium for a favicon; it lands in `favicon_image`.
+pub fn fetch_favicon(page: &Shared, url: &str) {
+    let host = page.try_borrow().ok().and_then(|s| s.browser.clone()).and_then(|b| b.host());
+    if let Some(host) = host {
+        let mut cb = FaviconDone::new(PageHandler { state: page.clone() });
+        host.download_image(Some(&CefString::from(url)), 1, 32, 0, Some(&mut cb));
+    }
 }
 
 #[derive(Clone)]
@@ -130,7 +154,7 @@ fn bgra_to_image(buffer: *const u8, width: i32, height: i32) -> Option<egui::Col
     let (w, h) = (width as usize, height as usize);
     let bytes = unsafe { std::slice::from_raw_parts(buffer, w * h * 4) };
     let pixels = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|p| egui::Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]))
         .collect();
     Some(egui::ColorImage::new([w, h], pixels))
@@ -144,6 +168,8 @@ wrap_client! {
         load: LoadHandler,
         request: RequestHandler,
         menu: ContextMenuHandler,
+        find: FindHandler,
+        download: DownloadHandler,
     }
 
     impl Client {
@@ -164,6 +190,12 @@ wrap_client! {
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(self.menu.clone())
+        }
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
+        }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.download.clone())
         }
     }
 }
@@ -262,6 +294,17 @@ wrap_display_handler! {
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = cef_str(title);
             self.h.with(|s| s.title = title);
+        }
+
+        fn on_favicon_urlchange(&self, _browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            // Iterate the list itself: the crate's clone() of a string list loses its contents.
+            let first = icon_urls.and_then(|l| std::mem::take(l).into_iter().next());
+            if crate::app::debug() {
+                eprintln!("tangle: favicon url {first:?}");
+            }
+            if let Some(url) = first {
+                self.h.with(|s| s.favicon_url = Some(url));
+            }
         }
 
         fn on_console_message(
@@ -489,6 +532,111 @@ wrap_context_menu_handler! {
                 .map(|p| CefString::from(&p.link_url()).to_string())
                 .unwrap_or_default();
             self.h.with(|s| s.requests.push(PageRequest::ContextMenu { link }));
+        }
+    }
+}
+
+wrap_find_handler! {
+    pub struct PageFind {
+        h: PageHandler,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            _identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: ::std::os::raw::c_int,
+            _final_update: ::std::os::raw::c_int,
+        ) {
+            self.h.with(|s| s.find = Some((active_match_ordinal, count)));
+        }
+    }
+}
+
+wrap_download_handler! {
+    pub struct PageDownload {
+        h: PageHandler,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            // Straight to the Downloads folder, no dialog.
+            let path = crate::store::download_path(&cef_str(suggested_name));
+            if let Some(cb) = callback {
+                cb.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0);
+            }
+            self.h.with(|s| s.requests.push(PageRequest::Download { path, done: false }));
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else { return };
+            if item.is_complete() != 1 {
+                return;
+            }
+            let id = item.id();
+            let path = std::path::PathBuf::from(CefString::from(&item.full_path()).to_string());
+            self.h.with(|s| {
+                if s.downloads_done.insert(id) {
+                    s.requests.push(PageRequest::Download { path, done: true });
+                }
+            });
+        }
+    }
+}
+
+wrap_download_image_callback! {
+    pub struct FaviconDone {
+        h: PageHandler,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            if crate::app::debug() {
+                eprintln!("tangle: favicon done {} status {_http_status_code} image {}", cef_str(_image_url), image.is_some());
+            }
+            let Some(image) = image else { return };
+            let (mut w, mut h) = (0, 0);
+            let Some(bin) = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::POSTMULTIPLIED, Some(&mut w), Some(&mut h))
+            else {
+                return;
+            };
+            let len = bin.size();
+            let ptr = bin.raw_data() as *const u8;
+            if ptr.is_null() || w <= 0 || h <= 0 || len < (w * h * 4) as usize {
+                return;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &bytes[..(w * h * 4) as usize]);
+            self.h.with(|s| s.favicon_image = Some(img));
         }
     }
 }

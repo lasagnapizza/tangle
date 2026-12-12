@@ -1,0 +1,820 @@
+//! The app: boards of pages and notes on a zoomable canvas.
+//!
+//! `mod.rs` holds the state and the frame loop. The rest is split by concern:
+//! camera (coordinates), graph (cards, links, selection, history, boards),
+//! pages (live browsers), input (mouse and keyboard routing), draw (the
+//! canvas), chrome (toolbar, sidebar, palette, menus, toasts) and layout
+//! (outline and tidy).
+
+mod camera;
+mod chrome;
+mod draw;
+mod graph;
+mod input;
+mod layout;
+mod pages;
+
+use crate::browser::Shared;
+use crate::store::{self, BoardInfo, Kind, SavedNode};
+use cef::*;
+use egui::{Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, TextureHandle, Vec2, pos2, vec2};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Page header height in world units (one world unit is one CSS pixel of a page).
+const HEADER: f32 = 34.0;
+const DEFAULT_SIZE: Vec2 = vec2(1024.0, 720.0);
+const MIN_SIZE: Vec2 = vec2(360.0, 240.0);
+const NOTE_SIZE: Vec2 = vec2(360.0, 230.0);
+const NOTE_MIN: Vec2 = vec2(180.0, 90.0);
+/// Note text size in world units.
+const NOTE_FONT: f32 = 17.0;
+
+/// Most browsers kept alive at once (TANGLE_MAX_LIVE overrides). The rest show their last frame.
+fn max_live() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("TANGLE_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(6).max(1)
+    })
+}
+/// A card narrower than this on screen does not need a live page.
+const MIN_LIVE_WIDTH: f32 = 140.0;
+const START_URL: &str = "https://en.wikipedia.org/wiki/Graph_theory";
+
+const BG: Color32 = Color32::from_rgb(14, 16, 20);
+const DOT: Color32 = Color32::from_rgb(38, 43, 53);
+const CARD: Color32 = Color32::from_rgb(27, 30, 37);
+const CARD_EDGE: Color32 = Color32::from_rgb(48, 53, 64);
+const PANEL: Color32 = Color32::from_rgb(19, 21, 27);
+const PANEL_EDGE: Color32 = Color32::from_rgb(34, 38, 46);
+const TEXT: Color32 = Color32::from_rgb(222, 226, 233);
+const DIM: Color32 = Color32::from_rgb(128, 136, 150);
+const ACCENT: Color32 = Color32::from_rgb(122, 162, 247);
+const EDGE: Color32 = Color32::from_rgb(104, 114, 134);
+
+const NOTE_COLORS: [(&str, Color32); 6] = [
+    ("Yellow", Color32::from_rgb(232, 197, 92)),
+    ("Green", Color32::from_rgb(120, 200, 140)),
+    ("Blue", Color32::from_rgb(122, 162, 247)),
+    ("Pink", Color32::from_rgb(240, 140, 175)),
+    ("Purple", Color32::from_rgb(180, 150, 245)),
+    ("Gray", Color32::from_rgb(150, 158, 175)),
+];
+
+/// The font family for titles and headings.
+fn strong() -> egui::FontFamily {
+    egui::FontFamily::Name("strong".into())
+}
+
+struct Node {
+    id: u64,
+    kind: Kind,
+    /// World position of the card's top-left corner.
+    pos: Pos2,
+    /// Page viewport in CSS pixels (its size in world units), or the note's size.
+    size: Vec2,
+    url: String,
+    title: String,
+    /// A note's text.
+    text: String,
+    /// A note's color, an index into NOTE_COLORS.
+    color: u8,
+    page: Option<Shared>,
+    texture: Option<TextureHandle>,
+    popup: Option<(Rect, TextureHandle)>,
+    last_image: Option<Arc<egui::ColorImage>>,
+    thumb_dirty: bool,
+    hidden: bool,
+    /// Woken from a snapshot and still loading: keep showing the snapshot.
+    waking: bool,
+    last_visible: f64,
+    loading: bool,
+    can_back: bool,
+    can_forward: bool,
+    cursor: CursorIcon,
+    dsf: f32,
+    /// The favicon address last asked for, so it is fetched once.
+    favicon_url: Option<String>,
+    find: Option<(i32, i32)>,
+}
+
+impl Node {
+    fn new(id: u64, kind: Kind, pos: Pos2, size: Vec2) -> Self {
+        Self {
+            id,
+            kind,
+            pos,
+            size,
+            url: String::new(),
+            title: String::new(),
+            text: String::new(),
+            color: 0,
+            page: None,
+            texture: None,
+            popup: None,
+            last_image: None,
+            thumb_dirty: false,
+            hidden: false,
+            waking: false,
+            last_visible: 0.0,
+            loading: false,
+            can_back: false,
+            can_forward: false,
+            cursor: CursorIcon::Default,
+            dsf: 1.0,
+            favicon_url: None,
+            find: None,
+        }
+    }
+
+    fn from_saved(s: &SavedNode) -> Self {
+        let mut n = Node::new(s.id, s.kind, pos2(s.pos[0], s.pos[1]), vec2(s.size[0], s.size[1]));
+        n.url = s.url.clone();
+        n.title = s.title.clone();
+        n.text = s.text.clone();
+        n.color = s.color;
+        n
+    }
+
+    fn saved(&self) -> SavedNode {
+        SavedNode {
+            id: self.id,
+            kind: self.kind,
+            url: self.url.clone(),
+            title: self.title.clone(),
+            text: self.text.clone(),
+            color: self.color,
+            pos: [self.pos.x, self.pos.y],
+            size: [self.size.x, self.size.y],
+        }
+    }
+
+    fn is_page(&self) -> bool {
+        self.kind == Kind::Page
+    }
+
+    fn header(&self) -> f32 {
+        if self.is_page() { HEADER } else { 0.0 }
+    }
+
+    fn full(&self) -> Rect {
+        Rect::from_min_size(self.pos, self.size + vec2(0.0, self.header()))
+    }
+
+    fn content(&self) -> Rect {
+        Rect::from_min_size(self.pos + vec2(0.0, self.header()), self.size)
+    }
+
+    fn browser(&self) -> Option<cef::Browser> {
+        self.page.as_ref().and_then(|p| p.try_borrow().ok()?.browser.clone())
+    }
+
+    fn host(&self) -> Option<BrowserHost> {
+        self.browser().and_then(|b| b.host())
+    }
+
+    fn label(&self) -> String {
+        match self.kind {
+            Kind::Page if !self.title.is_empty() => self.title.clone(),
+            Kind::Page => self.url.clone(),
+            Kind::Note => self
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(|l| l.trim_start_matches('#').trim().to_string())
+                .unwrap_or_else(|| "Empty note".into()),
+        }
+    }
+
+    fn site(&self) -> String {
+        site_of(&self.url)
+    }
+
+    fn note_color(&self) -> Color32 {
+        NOTE_COLORS[self.color as usize % NOTE_COLORS.len()].1
+    }
+}
+
+/// The host of a URL without "www.", e.g. "en.wikipedia.org".
+fn site_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .to_string()
+}
+
+enum MenuKind {
+    /// Right-click inside a page; `link` is empty when not on a link.
+    Page { node: u64, link: String },
+    /// Right-click on a card's header or a note.
+    Node(u64),
+    Edge(u64, u64),
+    /// Right-click on empty canvas, at this world position.
+    Canvas(Pos2),
+}
+
+struct Menu {
+    kind: MenuKind,
+    pos: Pos2,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Btn {
+    Back,
+    Forward,
+    Reload,
+    Close,
+}
+
+/// What is under the pointer. Only `Content` of a page (or of the note being
+/// edited) belongs to someone else.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    Header,
+    Content,
+    Grip,
+    Port,
+    Button(Btn),
+}
+
+/// What a held mouse button is doing on the canvas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Drag {
+    None,
+    Pan { moved: bool },
+    Marquee(Pos2),
+    Move { id: u64, moved: bool },
+    Resize { id: u64, moved: bool },
+    Link(u64),
+    Button(u64, Btn),
+    Minimap,
+}
+
+/// Something the user asked for, from a shortcut, the palette, a menu or a toast.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    Quit,
+    Fit,
+    ZoomIn,
+    ZoomOut,
+    ZoomActual,
+    NewPage,
+    FocusUrl,
+    NewNote(Option<Pos2>),
+    NewPageAt(Pos2),
+    Palette,
+    ToggleSidebar,
+    ToggleMinimap,
+    ToggleBranchAll,
+    Tidy,
+    Undo,
+    Redo,
+    SelectAll,
+    DeleteSelection,
+    CloseActive,
+    Find,
+    CopyMarkdown,
+    SwitchBoard(u64),
+    NewBoard,
+    RenameBoard(u64),
+    DeleteBoard(u64),
+    FlyTo(u64),
+    OpenExternal(u64),
+    CopyUrl(u64),
+    Reload(u64),
+    Back(u64),
+    Forward(u64),
+    EditNote(u64),
+    SetColor(u64, u8),
+    CloseNode(u64),
+    RemoveEdge(u64, u64),
+    Branch(u64, String),
+    OpenUrl(String),
+    ShowFile(PathBuf),
+}
+
+/// The cards and links of a board, for undo.
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    nodes: Vec<SavedNode>,
+    edges: Vec<(u64, u64)>,
+}
+
+struct Toast {
+    text: String,
+    action: Option<(String, Action)>,
+    born: f64,
+}
+
+struct Palette {
+    query: String,
+    index: usize,
+    focus: bool,
+}
+
+struct FindBar {
+    node: u64,
+    text: String,
+    sent: String,
+    focus: bool,
+}
+
+/// Cards gliding to new places after "Arrange as tree".
+struct LayoutAnim {
+    start: f64,
+    moves: Vec<(u64, Pos2, Pos2)>,
+}
+
+pub struct Tangle {
+    board: u64,
+    board_name: String,
+    boards: Vec<BoardInfo>,
+    nodes: Vec<Node>,
+    edges: Vec<(u64, u64)>,
+    next_id: u64,
+    pan: Vec2,
+    zoom: f32,
+    fly: Option<(Vec2, f32)>,
+    last_zoom_change: f64,
+    /// The card that has the keyboard: a page, or the note being edited.
+    focused: Option<u64>,
+    selected: Vec<u64>,
+    selected_edge: Option<(u64, u64)>,
+    editing: Option<u64>,
+    edit_mark: usize,
+    branch_all: bool,
+    url_text: String,
+    url_bar: Id,
+    want_url_focus: bool,
+    /// Ctrl+T: Enter in the address bar opens a new page instead of navigating.
+    url_new_page: bool,
+    /// Where "New page here" puts the next page (world).
+    new_page_at: Option<Pos2>,
+    /// The board asked to be fitted to the window when it opens.
+    fit_on_open: bool,
+    /// Frames the note editor keeps asking for the keyboard: the click that
+    /// opened it is still finishing, and egui would count it against the field.
+    edit_focus: u8,
+    /// Runs when the mouse button comes up: a double-click that opens the note
+    /// editor must finish first, or egui hands the click to the canvas and the
+    /// new text field loses the keyboard.
+    on_release: Option<Action>,
+    /// The minimap's world area, held still while it is dragged.
+    minimap_bounds: Option<Rect>,
+    actions: Vec<Action>,
+    canvas: Rect,
+    toolbar: Rect,
+    sidebar: Rect,
+    /// Floating UI drawn last frame (menus, bars, toasts): the canvas ignores the pointer there.
+    overlays: Vec<Rect>,
+    menu: Option<Menu>,
+    drag: Drag,
+    /// Last press on a card's header or a note: (time, card), for double-click.
+    last_header_press: (f64, u64),
+    /// Last press on empty canvas: (time, position), for double-click.
+    last_canvas_press: (f64, Pos2),
+    /// Page that holds the mouse while a button is down over it.
+    capture: Option<u64>,
+    buttons: u32,
+    hover_page: Option<u64>,
+    /// Card the sidebar outline is pointing at.
+    outline_hover: Option<u64>,
+    pointer: Pos2,
+    last_press: (f64, Pos2, u8, i32),
+    keys: Vec<Event>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// Last frames of cards that were closed, so undo brings their picture back.
+    graveyard: HashMap<u64, Arc<egui::ColorImage>>,
+    favicons: HashMap<String, Option<TextureHandle>>,
+    toasts: Vec<Toast>,
+    palette: Option<Palette>,
+    find: Option<FindBar>,
+    layout_anim: Option<LayoutAnim>,
+    renaming: Option<(u64, String, bool)>,
+    confirm_delete: Option<u64>,
+    show_sidebar: bool,
+    show_minimap: bool,
+    title_sent: String,
+    dirty: bool,
+    last_save: f64,
+    last_thumbs: f64,
+    ppp: f32,
+    first_frame: bool,
+    now: f64,
+    ctx: egui::Context,
+}
+
+impl Tangle {
+    pub fn new(cc: &eframe::CreationContext) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        setup_style(&ctx);
+        let state = store::load_state();
+
+        let mut app = Self {
+            board: 0,
+            board_name: String::new(),
+            boards: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            next_id: 1,
+            pan: vec2(80.0, 60.0),
+            zoom: 0.75,
+            fly: None,
+            last_zoom_change: 0.0,
+            focused: None,
+            selected: Vec::new(),
+            selected_edge: None,
+            editing: None,
+            edit_mark: 0,
+            branch_all: false,
+            url_text: String::new(),
+            url_bar: Id::unique("url-bar"),
+            want_url_focus: false,
+            url_new_page: false,
+            new_page_at: None,
+            fit_on_open: false,
+            edit_focus: 0,
+            on_release: None,
+            minimap_bounds: None,
+            actions: Vec::new(),
+            canvas: Rect::NOTHING,
+            toolbar: Rect::NOTHING,
+            sidebar: Rect::NOTHING,
+            overlays: Vec::new(),
+            menu: None,
+            drag: Drag::None,
+            last_header_press: (0.0, 0),
+            last_canvas_press: (-1.0, Pos2::ZERO),
+            capture: None,
+            buttons: 0,
+            hover_page: None,
+            outline_hover: None,
+            pointer: Pos2::ZERO,
+            last_press: (0.0, Pos2::ZERO, 0, 0),
+            keys: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            graveyard: HashMap::new(),
+            favicons: HashMap::new(),
+            toasts: Vec::new(),
+            palette: None,
+            find: None,
+            layout_anim: None,
+            renaming: None,
+            confirm_delete: None,
+            show_sidebar: state.sidebar,
+            show_minimap: state.minimap,
+            title_sent: String::new(),
+            dirty: false,
+            last_save: 0.0,
+            last_thumbs: 0.0,
+            ppp: ctx.pixels_per_point(),
+            first_frame: true,
+            now: 0.0,
+            ctx,
+        };
+
+        app.boards = store::list_boards();
+        if app.boards.is_empty() {
+            graph::write_welcome_board(1);
+            app.boards = store::list_boards();
+        }
+        let id = if app.boards.iter().any(|b| b.id == state.board) {
+            state.board
+        } else {
+            app.boards.iter().map(|b| b.id).min().unwrap_or(1)
+        };
+        app.load_board(id);
+        app
+    }
+
+    fn save_state(&self) {
+        store::save_state(&store::AppState {
+            board: self.board,
+            sidebar: self.show_sidebar,
+            minimap: self.show_minimap,
+        });
+    }
+
+    fn toast(&mut self, text: impl Into<String>, action: Option<(&str, Action)>) {
+        let text = text.into();
+        self.toasts.retain(|t| t.text != text);
+        self.toasts.push(Toast {
+            text,
+            action: action.map(|(l, a)| (l.to_string(), a)),
+            born: self.now,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    /// True while a dialog takes all input (palette, delete confirmation).
+    fn modal_open(&self) -> bool {
+        self.palette.is_some() || self.confirm_delete.is_some()
+    }
+
+    fn clear_egui_focus(&self) {
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+}
+
+pub fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TANGLE_DEBUG").is_some())
+}
+
+/// Turns address-bar text into a URL: a search unless it looks like an address.
+fn to_url(text: &str) -> String {
+    let t = text.trim();
+    if t.contains("://") || t.starts_with("about:") || t.starts_with("data:") || t.starts_with("file:") {
+        return t.to_string();
+    }
+    if t.starts_with('/') || t.starts_with("~/") {
+        let path = match t.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+            None => std::path::PathBuf::from(t),
+        };
+        return format!("file://{}", path.display());
+    }
+    if !t.contains(' ') && (t.contains('.') || t.contains(':') || t.starts_with("localhost")) {
+        // Local and LAN servers rarely speak TLS.
+        let host = t.split(['/', '?', '#']).next().unwrap_or(t);
+        let name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+        let local = name == "localhost"
+            || name.ends_with(".local")
+            || name.ends_with(".localhost")
+            || name.parse::<std::net::Ipv4Addr>().is_ok();
+        return format!("{}://{t}", if local { "http" } else { "https" });
+    }
+    let q: String = t
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("https://duckduckgo.com/?q={q}")
+}
+
+/// Opens a URL or file with the system's default handler.
+fn open_external(target: &str) {
+    #[cfg(target_os = "linux")]
+    let cmd = std::process::Command::new("xdg-open").arg(target).spawn();
+    #[cfg(target_os = "macos")]
+    let cmd = std::process::Command::new("open").arg(target).spawn();
+    #[cfg(target_os = "windows")]
+    let cmd = std::process::Command::new("cmd").args(["/C", "start", "", target]).spawn();
+    if let Err(e) = cmd {
+        eprintln!("tangle: could not open {target}: {e}");
+    }
+}
+
+/// Dark theme, and the system UI font when one is found (egui's own otherwise).
+fn setup_style(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = PANEL;
+    visuals.window_fill = Color32::from_rgb(24, 27, 34);
+    visuals.window_stroke = egui::Stroke::new(1.0, CARD_EDGE);
+    visuals.extreme_bg_color = Color32::from_rgb(12, 13, 17);
+    visuals.selection.bg_fill = Color32::from_rgb(52, 74, 122);
+    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    visuals.hyperlink_color = ACCENT;
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 34, 42);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 45, 56);
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(48, 54, 66);
+    visuals.window_corner_radius = egui::CornerRadius::same(10);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
+    ctx.set_visuals(visuals);
+    ctx.global_style_mut(|s| {
+        s.spacing.button_padding = vec2(9.0, 5.0);
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+    });
+
+    let mut fonts = egui::FontDefinitions::default();
+    let read = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
+    let regular = read(&[
+        "/usr/share/fonts/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+    ]);
+    let medium = read(&[
+        "/usr/share/fonts/inter/Inter-SemiBold.ttf",
+        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:\\Windows\\Fonts\\seguisb.ttf",
+    ]);
+    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(data) = regular {
+        fonts.font_data.insert("ui".into(), Arc::new(egui::FontData::from_owned(data)));
+        if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            f.insert(0, "ui".into());
+        }
+    }
+    let mut strong_family = fallback.clone();
+    if let Some(data) = medium {
+        fonts.font_data.insert("ui-strong".into(), Arc::new(egui::FontData::from_owned(data)));
+        strong_family.insert(0, "ui-strong".into());
+    } else if fonts.font_data.contains_key("ui") {
+        strong_family.insert(0, "ui".into());
+    }
+    fonts.families.insert(strong(), strong_family);
+    ctx.set_fonts(fonts);
+}
+
+impl eframe::App for Tangle {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // App shortcuts win over pages.
+        let page_has_keys = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
+        let mut actions = Vec::new();
+        raw.events.retain(|e| {
+            let Event::Key { key, pressed, modifiers, .. } = e else { return true };
+            let action = if modifiers.command {
+                match key {
+                    Key::L => Some(Action::FocusUrl),
+                    Key::T => Some(Action::NewPage),
+                    Key::W => Some(Action::CloseActive),
+                    Key::Q => Some(Action::Quit),
+                    Key::K => Some(Action::Palette),
+                    Key::B if !page_has_keys || modifiers.shift => Some(Action::ToggleSidebar),
+                    Key::F => Some(Action::Find),
+                    Key::Num0 => Some(Action::Fit),
+                    Key::Num1 => Some(Action::ZoomActual),
+                    Key::Equals | Key::Plus => Some(Action::ZoomIn),
+                    Key::Minus => Some(Action::ZoomOut),
+                    _ => None,
+                }
+            } else if modifiers.alt && page_has_keys {
+                match key {
+                    Key::ArrowLeft => self.focused.map(Action::Back),
+                    Key::ArrowRight => self.focused.map(Action::Forward),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            match action {
+                Some(a) => {
+                    if *pressed {
+                        actions.push(a);
+                    }
+                    false
+                }
+                None => true,
+            }
+        });
+        self.actions.extend(actions);
+
+        // Everything else typed goes to the focused page, unless egui has a text field.
+        let egui_typing = ctx.memory(|m| m.focused().is_some()) || self.want_url_focus || self.modal_open();
+        if page_has_keys && !egui_typing {
+            let mut rest = Vec::with_capacity(raw.events.len());
+            for e in raw.events.drain(..) {
+                match e {
+                    Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) => {
+                        self.keys.push(e)
+                    }
+                    other => rest.push(other),
+                }
+            }
+            raw.events = rest;
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        do_message_loop_work();
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.now = now;
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        self.ppp = ctx.pixels_per_point();
+
+        self.sync_pages(&ctx, now);
+        let title = format!("{} - tangle", self.board_name);
+        if title != self.title_sent {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title_sent = title;
+        }
+
+        let overlays = std::mem::take(&mut self.overlays);
+        self.toolbar(ui);
+        if self.show_sidebar {
+            self.sidebar_panel(ui);
+        } else {
+            self.sidebar = Rect::NOTHING;
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                self.canvas = ui.max_rect();
+                self.overlays = overlays;
+
+                if self.first_frame {
+                    self.first_frame = false;
+                    if debug() {
+                        eprintln!("tangle: first frame, canvas {:?}, ppp {}", self.canvas, self.ppp);
+                    }
+                    if self.fit_on_open {
+                        self.fit_on_open = false;
+                        self.fit_all();
+                    }
+                    if let Some((pan, zoom)) = self.fly.take() {
+                        self.pan = pan;
+                        self.zoom = zoom;
+                    }
+                }
+
+                // Keeps egui from treating canvas clicks as clicks on nothing.
+                ui.interact(self.canvas, Id::unique("canvas-bg"), Sense::click());
+
+                self.run_actions(&ctx);
+                if !self.modal_open() {
+                    self.handle_events(&ctx, now);
+                    self.canvas_keys(&ctx);
+                } else {
+                    self.keys.clear();
+                }
+                self.animate(now, dt);
+                self.manage_pages(now);
+                self.paint(ui, now);
+            });
+
+        self.overlays.clear();
+        self.draw_menu(&ctx);
+        self.draw_find(&ctx);
+        self.draw_toasts(&ctx, now);
+        self.draw_palette(&ctx);
+        self.draw_confirm(&ctx);
+        self.run_actions(&ctx);
+
+        // The graph is saved within a few seconds of a change; page snapshots every 20 s.
+        let thumbs_due = now - self.last_thumbs > 20.0 && self.nodes.iter().any(|n| n.thumb_dirty);
+        if (self.dirty && now - self.last_save > 3.0) || thumbs_due {
+            self.save(thumbs_due);
+            self.last_save = now;
+            if thumbs_due {
+                self.last_thumbs = now;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn on_exit(&mut self) {
+        self.end_editing();
+        for n in &mut self.nodes {
+            n.thumb_dirty |= n.last_image.is_some();
+        }
+        self.save(true);
+        self.save_state();
+        for n in &self.nodes {
+            if let Some(host) = n.host() {
+                host.close_browser(1);
+            }
+        }
+        self.nodes.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_url;
+
+    #[test]
+    fn addresses() {
+        assert_eq!(to_url("example.com"), "https://example.com");
+        assert_eq!(to_url("example.com/a?b=c"), "https://example.com/a?b=c");
+        assert_eq!(to_url("localhost:3000"), "http://localhost:3000");
+        assert_eq!(to_url("127.0.0.1:8765/index.html"), "http://127.0.0.1:8765/index.html");
+        assert_eq!(to_url("192.168.1.20"), "http://192.168.1.20");
+        assert_eq!(to_url("printer.local/status"), "http://printer.local/status");
+        assert_eq!(to_url("https://x.org"), "https://x.org");
+        assert_eq!(to_url("/tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(to_url("graph theory"), "https://duckduckgo.com/?q=graph+theory");
+        assert_eq!(to_url("rust"), "https://duckduckgo.com/?q=rust");
+    }
+}

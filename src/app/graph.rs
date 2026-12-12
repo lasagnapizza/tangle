@@ -1,0 +1,889 @@
+//! Cards and links: adding, branching, closing, selection, undo, note editing, boards.
+
+use super::*;
+use crate::browser;
+use crate::store::SavedBoard;
+use egui::TextureOptions;
+
+impl Tangle {
+    // ---- lookup ---------------------------------------------------------
+
+    pub(super) fn index(&self, id: u64) -> Option<usize> {
+        self.nodes.iter().position(|n| n.id == id)
+    }
+
+    pub(super) fn node(&self, id: u64) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub(super) fn node_mut(&mut self, id: u64) -> Option<&mut Node> {
+        self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    pub(super) fn live_count(&self) -> usize {
+        self.nodes.iter().filter(|n| n.page.is_some()).count()
+    }
+
+    /// The card commands act on: the focused one, or the only selected one.
+    pub(super) fn active(&self) -> Option<u64> {
+        self.focused.or(if self.selected.len() == 1 { Some(self.selected[0]) } else { None })
+    }
+
+    pub(super) fn active_page(&self) -> Option<u64> {
+        self.active().filter(|id| self.node(*id).is_some_and(|n| n.is_page()))
+    }
+
+    // ---- adding ---------------------------------------------------------
+
+    pub(super) fn add_page(&mut self, pos: Pos2, size: Vec2, url: &str, page: Option<Shared>) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut node = Node::new(id, Kind::Page, pos, size);
+        node.url = url.to_string();
+        node.dsf = self.target_dsf();
+        node.page = Some(page.unwrap_or_else(|| {
+            browser::open(url, (size.x as i32, size.y as i32), node.dsf, self.branch_all)
+        }));
+        node.loading = true;
+        self.nodes.push(node);
+        self.ensure_favicon(&site_of(url));
+        self.dirty = true;
+        id
+    }
+
+    pub(super) fn add_note(&mut self, center: Pos2, text: &str, color: u8) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut node = Node::new(id, Kind::Note, center - NOTE_SIZE / 2.0, NOTE_SIZE);
+        node.text = text.to_string();
+        node.color = color;
+        self.nodes.push(node);
+        self.dirty = true;
+        id
+    }
+
+    /// Where a new child of `parent` goes: to its right, stacked below older siblings.
+    fn child_slot(&self, parent: u64, size: Vec2) -> Pos2 {
+        let Some(p) = self.node(parent) else { return Pos2::ZERO };
+        let x = p.pos.x + p.size.x + 160.0;
+        let mut y = p.pos.y;
+        loop {
+            let candidate = Rect::from_min_size(pos2(x, y), size + vec2(0.0, HEADER));
+            if !self.nodes.iter().any(|n| n.full().expand(20.0).intersects(candidate)) {
+                return pos2(x, y);
+            }
+            y += size.y + HEADER + 60.0;
+        }
+    }
+
+    pub(super) fn branch(&mut self, parent: u64, url: &str, page: Option<Shared>) {
+        let size = self.node(parent).filter(|p| p.is_page()).map(|p| p.size).unwrap_or(DEFAULT_SIZE);
+        let pos = self.child_slot(parent, size);
+        if let Some(page) = &page
+            && let Ok(mut s) = page.try_borrow_mut()
+        {
+            s.size = (size.x as i32, size.y as i32);
+        }
+        self.checkpoint();
+        let id = self.add_page(pos, size, url, page);
+        self.edges.push((parent, id));
+    }
+
+    /// Opens a page on its own, where asked or in the middle of the view, and flies to it.
+    pub(super) fn open_root(&mut self, url: &str) {
+        self.checkpoint();
+        let center = self.new_page_at.take().unwrap_or_else(|| self.s2w(self.canvas.center()));
+        let mut pos = center - (DEFAULT_SIZE + vec2(0.0, HEADER)) / 2.0;
+        while self.nodes.iter().any(|n| n.full().intersects(Rect::from_min_size(pos, DEFAULT_SIZE))) {
+            pos += vec2(48.0, 48.0);
+        }
+        let id = self.add_page(pos, DEFAULT_SIZE, url, None);
+        self.select_only(id);
+        self.focus(Some(id));
+        if let Some(r) = self.node(id).map(|n| n.full()) {
+            self.fly_to_rect(r, 1.0);
+        }
+    }
+
+    // ---- removing -------------------------------------------------------
+
+    /// Takes a card off the board: closes its page and keeps its picture for undo.
+    pub(super) fn remove_node(&mut self, id: u64) {
+        if let Some(i) = self.index(id) {
+            let node = self.nodes.remove(i);
+            if let Some(host) = node.host() {
+                host.close_browser(1);
+            }
+            if let Some(img) = node.last_image {
+                self.graveyard.insert(id, img);
+            }
+        }
+        self.edges.retain(|(a, b)| *a != id && *b != id);
+        self.selected.retain(|s| *s != id);
+        if self.selected_edge.is_some_and(|(a, b)| a == id || b == id) {
+            self.selected_edge = None;
+        }
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        if self.editing == Some(id) {
+            self.editing = None;
+        }
+        if self.capture == Some(id) {
+            self.capture = None;
+        }
+        if self.hover_page == Some(id) {
+            self.hover_page = None;
+        }
+        if self.find.as_ref().is_some_and(|f| f.node == id) {
+            self.find = None;
+        }
+        self.dirty = true;
+    }
+
+    /// Closes cards, with an undo toast.
+    pub(super) fn close_nodes(&mut self, ids: &[u64]) {
+        let ids: Vec<u64> = ids.iter().copied().filter(|id| self.node(*id).is_some()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.end_editing();
+        self.checkpoint();
+        let text = if ids.len() == 1 {
+            let n = self.node(ids[0]).unwrap();
+            let what = if n.is_page() { "Closed" } else { "Deleted" };
+            format!("{what} \u{201c}{}\u{201d}", ellipsize(&n.label(), 42))
+        } else {
+            format!("Removed {} cards", ids.len())
+        };
+        for id in ids {
+            self.remove_node(id);
+        }
+        self.toast(text, Some(("Undo", Action::Undo)));
+    }
+
+    // ---- focus and selection --------------------------------------------
+
+    /// Moves a card to the top of the stack.
+    pub(super) fn raise(&mut self, id: u64) {
+        if let Some(i) = self.index(id)
+            && i + 1 != self.nodes.len()
+        {
+            let node = self.nodes.remove(i);
+            self.nodes.push(node);
+        }
+    }
+
+    /// Gives a card the keyboard (a page), or takes it away from all (None).
+    pub(super) fn focus(&mut self, id: Option<u64>) {
+        if self.editing.is_some() && self.editing != id {
+            self.end_editing();
+        }
+        if self.focused == id {
+            return;
+        }
+        if let Some(old) = self.focused.and_then(|o| self.node(o)).and_then(|n| n.host()) {
+            old.set_focus(0);
+        }
+        self.focused = id;
+        if let Some(id) = id {
+            self.raise(id);
+            if let Some(host) = self.node(id).and_then(|n| n.host()) {
+                host.set_focus(1);
+            }
+        }
+    }
+
+    pub(super) fn select_only(&mut self, id: u64) {
+        self.selected = vec![id];
+        self.selected_edge = None;
+        self.raise(id);
+    }
+
+    pub(super) fn toggle_selected(&mut self, id: u64) {
+        if let Some(i) = self.selected.iter().position(|s| *s == id) {
+            self.selected.remove(i);
+        } else {
+            self.selected.push(id);
+            self.raise(id);
+        }
+        self.selected_edge = None;
+    }
+
+    pub(super) fn is_selected(&self, id: u64) -> bool {
+        self.selected.contains(&id)
+    }
+
+    // ---- hit testing ----------------------------------------------------
+
+    /// Screen rects of a card's resize grip and link port.
+    pub(super) fn handles(&self, n: &Node) -> (Rect, Rect) {
+        let content = self.rect_w2s(n.content());
+        let grip = Rect::from_center_size(content.max, vec2(20.0, 20.0));
+        let port_r = (6.0 * self.zoom).clamp(4.0, 7.0);
+        let port = Rect::from_center_size(pos2(content.max.x, content.center().y), Vec2::splat(port_r * 3.0));
+        (grip, port)
+    }
+
+    /// Screen rects of a page's header buttons, or None when the header is too small for them.
+    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 4]> {
+        if !n.is_page() {
+            return None;
+        }
+        let full = self.rect_w2s(n.full());
+        let size = HEADER * self.zoom;
+        if size < 16.0 {
+            return None;
+        }
+        let x0 = full.max.x - size * 4.0 - 12.0 * self.zoom * 0.4;
+        let at = |k: f32| Rect::from_min_size(pos2(x0 + size * k, full.min.y), vec2(size, size));
+        Some([
+            (Btn::Back, at(0.0)),
+            (Btn::Forward, at(1.0)),
+            (Btn::Reload, at(2.0)),
+            (Btn::Close, at(3.0)),
+        ])
+    }
+
+    /// The card under a screen point, topmost first, and which part of it.
+    pub(super) fn hit(&self, p: Pos2) -> Option<(u64, Part)> {
+        for n in self.nodes.iter().rev() {
+            let (grip, port) = self.handles(n);
+            if grip.contains(p) {
+                return Some((n.id, Part::Grip));
+            }
+            if port.contains(p) {
+                return Some((n.id, Part::Port));
+            }
+            let full = self.rect_w2s(n.full());
+            // Zoomed out, a page's title is drawn above it: that label is its header too.
+            let label = n.is_page()
+                && 13.0 * self.zoom < 9.0
+                && Rect::from_min_max(full.min - vec2(0.0, 24.0), pos2(full.max.x, full.min.y)).contains(p);
+            if label {
+                return Some((n.id, Part::Header));
+            }
+            if !full.contains(p) {
+                continue;
+            }
+            if !n.is_page() {
+                let editing = self.editing == Some(n.id);
+                return Some((n.id, if editing { Part::Content } else { Part::Header }));
+            }
+            if self.rect_w2s(n.content()).contains(p) {
+                return Some((n.id, Part::Content));
+            }
+            if let Some(buttons) = self.header_buttons(n)
+                && let Some((b, _)) = buttons.iter().find(|(_, r)| r.contains(p))
+            {
+                return Some((n.id, Part::Button(*b)));
+            }
+            return Some((n.id, Part::Header));
+        }
+        None
+    }
+
+    /// The screen-space curve of a link: from the right edge of `a` to the left of `b`
+    /// (or mirrored when `b` is to the left).
+    pub(super) fn edge_curve(&self, a: &Node, b: &Node) -> ([Pos2; 4], f32) {
+        let ac = a.content();
+        let bc = b.content();
+        let (from, to, dir) = if bc.center().x >= ac.center().x {
+            (pos2(ac.max.x, ac.center().y), pos2(bc.min.x, bc.center().y), 1.0)
+        } else {
+            (pos2(ac.min.x, ac.center().y), pos2(bc.max.x, bc.center().y), -1.0)
+        };
+        let (from, to) = (self.w2s(from), self.w2s(to));
+        let dx = ((to.x - from.x).abs() * 0.5).max(40.0) * dir;
+        ([from, from + vec2(dx, 0.0), to - vec2(dx, 0.0), to], dir)
+    }
+
+    /// The link under a screen point, if any.
+    pub(super) fn hit_edge(&self, p: Pos2) -> Option<(u64, u64)> {
+        let mut best = None;
+        let mut best_d = 7.0f32;
+        for &(a, b) in &self.edges {
+            let (Some(na), Some(nb)) = (self.node(a), self.node(b)) else { continue };
+            let (pts, _) = self.edge_curve(na, nb);
+            let bezier = egui::epaint::CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, egui::Stroke::NONE);
+            if !bezier.logical_bounding_rect().expand(8.0).contains(p) {
+                continue;
+            }
+            let samples: Vec<Pos2> = (0..=40).map(|i| bezier.sample(i as f32 / 40.0)).collect();
+            for w in samples.windows(2) {
+                let d = dist_to_segment(p, w[0], w[1]);
+                if d < best_d {
+                    best_d = d;
+                    best = Some((a, b));
+                }
+            }
+        }
+        best
+    }
+
+    /// Toolbar, sidebar and floating UI (menus, bars, toasts).
+    pub(super) fn over_chrome(&self, p: Pos2) -> bool {
+        self.toolbar.contains(p) || self.sidebar.contains(p) || self.overlays.iter().any(|r| r.contains(p))
+    }
+
+    /// Anything that is not canvas: chrome, and the minimap.
+    pub(super) fn over_ui(&self, p: Pos2) -> bool {
+        self.over_chrome(p) || (self.drag == Drag::None && self.minimap_rect().is_some_and(|r| r.contains(p)))
+    }
+
+    pub(super) fn page_point(&self, id: u64, screen: Pos2) -> MouseEvent {
+        let content = self.node(id).map(|n| n.content()).unwrap_or(Rect::NOTHING);
+        let w = self.s2w(screen) - content.min;
+        MouseEvent {
+            x: w.x.round() as i32,
+            y: w.y.round() as i32,
+            modifiers: self.buttons,
+        }
+    }
+
+    // ---- undo -----------------------------------------------------------
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            nodes: self.nodes.iter().map(|n| n.saved()).collect(),
+            edges: self.edges.clone(),
+        }
+    }
+
+    /// Remembers the board as it is, before a change.
+    pub(super) fn checkpoint(&mut self) {
+        let snap = self.snapshot();
+        if self.undo.last() != Some(&snap) {
+            self.undo.push(snap);
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    /// Drops checkpoints that turned out to change nothing.
+    fn drop_empty_checkpoints(&mut self) {
+        let now = self.snapshot();
+        while self.undo.last() == Some(&now) {
+            self.undo.pop();
+        }
+    }
+
+    pub(super) fn undo(&mut self) {
+        self.end_editing();
+        self.drop_empty_checkpoints();
+        let Some(snap) = self.undo.pop() else {
+            self.toast("Nothing to undo", None);
+            return;
+        };
+        let now = self.snapshot();
+        self.redo.push(now);
+        self.restore(snap);
+    }
+
+    pub(super) fn redo(&mut self) {
+        self.end_editing();
+        let Some(snap) = self.redo.pop() else {
+            self.toast("Nothing to redo", None);
+            return;
+        };
+        let now = self.snapshot();
+        self.undo.push(now);
+        self.restore(snap);
+    }
+
+    fn restore(&mut self, snap: Snapshot) {
+        let keep: Vec<u64> = snap.nodes.iter().map(|n| n.id).collect();
+        let gone: Vec<u64> = self.nodes.iter().map(|n| n.id).filter(|id| !keep.contains(id)).collect();
+        for id in gone {
+            self.remove_node(id);
+        }
+        for s in &snap.nodes {
+            match self.node_mut(s.id) {
+                Some(n) => {
+                    n.pos = pos2(s.pos[0], s.pos[1]);
+                    n.text = s.text.clone();
+                    n.color = s.color;
+                    let size = vec2(s.size[0], s.size[1]);
+                    if n.size != size {
+                        n.size = size;
+                        if let Some(page) = &n.page
+                            && let Ok(mut st) = page.try_borrow_mut()
+                        {
+                            st.size = (size.x as i32, size.y as i32);
+                        }
+                        if let Some(host) = n.host() {
+                            host.was_resized();
+                        }
+                    }
+                }
+                None => {
+                    // Back from the dead: asleep, showing its last picture.
+                    let mut n = Node::from_saved(s);
+                    let image = self.graveyard.remove(&s.id).or_else(|| store::load_thumb(self.board, s.id).map(Arc::new));
+                    if let Some(img) = image {
+                        n.texture = Some(self.ctx.load_texture(
+                            format!("page-{}-{}", self.board, s.id),
+                            egui::ImageData::Color(img.clone()),
+                            TextureOptions::LINEAR,
+                        ));
+                        n.last_image = Some(img);
+                    }
+                    self.next_id = self.next_id.max(s.id + 1);
+                    self.nodes.push(n);
+                }
+            }
+        }
+        self.edges = snap.edges;
+        self.selected.retain(|id| keep.contains(id));
+        self.selected_edge = None;
+        self.dirty = true;
+    }
+
+    // ---- notes ----------------------------------------------------------
+
+    pub(super) fn start_editing(&mut self, id: u64) {
+        if self.editing == Some(id) {
+            return;
+        }
+        self.end_editing();
+        if self.node(id).is_none_or(|n| n.is_page()) {
+            return;
+        }
+        self.focus(None);
+        self.checkpoint();
+        self.edit_mark = self.undo.len();
+        self.editing = Some(id);
+        self.edit_focus = 4;
+        self.focused = Some(id);
+        self.select_only(id);
+    }
+
+    pub(super) fn end_editing(&mut self) {
+        let Some(id) = self.editing.take() else { return };
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        if self.node(id).is_some_and(|n| n.text.trim().is_empty()) {
+            self.remove_node(id);
+            self.graveyard.remove(&id);
+        }
+        self.drop_empty_checkpoints();
+        self.dirty = true;
+    }
+
+    // ---- boards ---------------------------------------------------------
+
+    fn board_data(&self) -> SavedBoard {
+        SavedBoard {
+            name: self.board_name.clone(),
+            pan: [self.pan.x, self.pan.y],
+            zoom: self.zoom,
+            next_id: self.next_id,
+            nodes: self.nodes.iter().map(|n| n.saved()).collect(),
+            edges: self.edges.clone(),
+            branch_all: self.branch_all,
+            updated: store::now_secs(),
+        }
+    }
+
+    pub(super) fn save(&mut self, thumbs: bool) {
+        let data = self.board_data();
+        store::save_board(self.board, &data);
+        if let Some(b) = self.boards.iter_mut().find(|b| b.id == self.board) {
+            b.name = data.name.clone();
+            b.cards = data.nodes.len();
+            b.updated = data.updated;
+        }
+        if thumbs {
+            for n in &mut self.nodes {
+                if n.thumb_dirty
+                    && let Some(img) = &n.last_image
+                {
+                    store::save_thumb(self.board, n.id, img);
+                    n.thumb_dirty = false;
+                }
+            }
+        }
+        self.dirty = false;
+    }
+
+    pub(super) fn load_board(&mut self, id: u64) {
+        let data = store::load_board(id).unwrap_or_else(|| empty_board("Untitled board"));
+        self.board = id;
+        self.board_name = data.name.clone();
+        self.pan = vec2(data.pan[0], data.pan[1]);
+        self.fit_on_open = data.zoom <= 0.0;
+        self.zoom = data.zoom.clamp(0.1, 2.5);
+        self.next_id = data.next_id.max(1);
+        self.edges = data.edges.clone();
+        self.branch_all = data.branch_all;
+        for s in &data.nodes {
+            let mut node = Node::from_saved(s);
+            if node.is_page()
+                && let Some(img) = store::load_thumb(id, s.id)
+            {
+                let img = Arc::new(img);
+                node.texture = Some(self.ctx.load_texture(
+                    format!("page-{id}-{}", s.id),
+                    egui::ImageData::Color(img.clone()),
+                    TextureOptions::LINEAR,
+                ));
+                node.last_image = Some(img);
+            }
+            self.next_id = self.next_id.max(s.id + 1);
+            let site = node.site();
+            self.nodes.push(node);
+            if !site.is_empty() {
+                self.ensure_favicon(&site);
+            }
+        }
+        let keep: Vec<u64> = self.nodes.iter().map(|n| n.id).collect();
+        store::prune_thumbs(id, &keep);
+        if self.nodes.is_empty() {
+            self.pan = vec2(80.0, 60.0);
+            self.zoom = 0.75;
+        }
+        self.first_frame = true;
+        self.save_state();
+    }
+
+    /// Closes every page and forgets the board's cards (after saving them).
+    fn unload_board(&mut self) {
+        self.end_editing();
+        for n in &mut self.nodes {
+            n.thumb_dirty |= n.last_image.is_some();
+        }
+        self.save(true);
+        for n in &self.nodes {
+            if let Some(host) = n.host() {
+                host.close_browser(1);
+            }
+        }
+        self.nodes.clear();
+        self.edges.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.graveyard.clear();
+        self.selected.clear();
+        self.selected_edge = None;
+        self.focused = None;
+        self.capture = None;
+        self.hover_page = None;
+        self.find = None;
+        self.menu = None;
+        self.drag = Drag::None;
+        self.layout_anim = None;
+        self.fly = None;
+    }
+
+    pub(super) fn switch_board(&mut self, id: u64) {
+        if id == self.board {
+            return;
+        }
+        self.unload_board();
+        self.load_board(id);
+    }
+
+    pub(super) fn new_board(&mut self) {
+        let id = store::new_board_id();
+        let mut name = "Untitled board".to_string();
+        let mut k = 2;
+        while self.boards.iter().any(|b| b.name == name) {
+            name = format!("Untitled board {k}");
+            k += 1;
+        }
+        store::save_board(id, &empty_board(&name));
+        self.unload_board();
+        self.boards = store::list_boards();
+        self.load_board(id);
+        self.renaming = Some((id, name, true));
+        self.show_sidebar = true;
+        self.save_state();
+    }
+
+    pub(super) fn rename_board(&mut self, id: u64, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if id == self.board {
+            self.board_name = name.to_string();
+            self.save(false);
+        } else if let Some(mut b) = store::load_board(id) {
+            b.name = name.to_string();
+            store::save_board(id, &b);
+        }
+        self.boards = store::list_boards();
+    }
+
+    pub(super) fn delete_board(&mut self, id: u64) {
+        let name = self.boards.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default();
+        if id == self.board {
+            let other = self.boards.iter().map(|b| b.id).find(|b| *b != id);
+            match other {
+                Some(other) => self.switch_board(other),
+                None => {
+                    let fresh = store::new_board_id();
+                    store::save_board(fresh, &empty_board("Untitled board"));
+                    self.switch_board(fresh);
+                }
+            }
+        }
+        store::delete_board(id);
+        self.boards = store::list_boards();
+        self.toast(format!("Deleted board \u{201c}{}\u{201d}", ellipsize(&name, 40)), None);
+    }
+
+    // ---- actions --------------------------------------------------------
+
+    pub(super) fn run_actions(&mut self, ctx: &egui::Context) {
+        let actions = std::mem::take(&mut self.actions);
+        for action in actions {
+            if debug() {
+                eprintln!("tangle: action {action:?}");
+            }
+            match action {
+                Action::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Action::Fit => self.fit_all(),
+                Action::ZoomIn => self.zoom_at(self.canvas.center(), 1.25, self.now),
+                Action::ZoomOut => self.zoom_at(self.canvas.center(), 0.8, self.now),
+                Action::ZoomActual => {
+                    let center = self.s2w(self.canvas.center());
+                    let pan = self.canvas.size() / 2.0 - center.to_vec2();
+                    self.fly = Some((pan, 1.0));
+                }
+                Action::NewPage => {
+                    self.url_new_page = true;
+                    self.want_url_focus = true;
+                }
+                Action::NewPageAt(p) => {
+                    self.new_page_at = Some(p);
+                    self.url_new_page = true;
+                    self.want_url_focus = true;
+                }
+                Action::FocusUrl => self.want_url_focus = true,
+                Action::NewNote(at) => {
+                    self.end_editing();
+                    self.checkpoint();
+                    let at = at.unwrap_or_else(|| self.s2w(self.canvas.center()));
+                    let color = self.nodes.iter().rev().find(|n| !n.is_page()).map(|n| n.color).unwrap_or(0);
+                    let id = self.add_note(at, "", color);
+                    self.start_editing(id);
+                }
+                Action::Palette => {
+                    self.palette = match self.palette {
+                        Some(_) => None,
+                        None => Some(Palette { query: String::new(), index: 0, focus: true }),
+                    }
+                }
+                Action::ToggleSidebar => {
+                    self.show_sidebar = !self.show_sidebar;
+                    self.save_state();
+                }
+                Action::ToggleMinimap => {
+                    self.show_minimap = !self.show_minimap;
+                    self.save_state();
+                }
+                Action::ToggleBranchAll => {
+                    self.branch_all = !self.branch_all;
+                    self.dirty = true;
+                    for n in &self.nodes {
+                        if let Some(p) = &n.page
+                            && let Ok(mut s) = p.try_borrow_mut()
+                        {
+                            s.branch_all = self.branch_all;
+                        }
+                    }
+                    let state = if self.branch_all { "on" } else { "off" };
+                    self.toast(format!("Branch every link is {state}"), None);
+                }
+                Action::Tidy => self.tidy(),
+                Action::Undo => self.undo(),
+                Action::Redo => self.redo(),
+                Action::SelectAll => {
+                    self.selected = self.nodes.iter().map(|n| n.id).collect();
+                }
+                Action::DeleteSelection => {
+                    if let Some((a, b)) = self.selected_edge {
+                        self.actions.push(Action::RemoveEdge(a, b));
+                    } else {
+                        let ids = self.selected.clone();
+                        self.close_nodes(&ids);
+                    }
+                }
+                Action::CloseActive => {
+                    if let Some(id) = self.active() {
+                        self.close_nodes(&[id]);
+                    } else if !self.selected.is_empty() {
+                        let ids = self.selected.clone();
+                        self.close_nodes(&ids);
+                    }
+                }
+                Action::Find => {
+                    if let Some(id) = self.active_page() {
+                        let text = self.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                        self.find = Some(FindBar { node: id, sent: String::new(), text, focus: true });
+                    }
+                }
+                Action::CopyMarkdown => {
+                    ctx.copy_text(self.markdown());
+                    self.toast("Copied the board as Markdown", None);
+                }
+                Action::SwitchBoard(id) => self.switch_board(id),
+                Action::NewBoard => self.new_board(),
+                Action::RenameBoard(id) => {
+                    let name = self.boards.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default();
+                    self.show_sidebar = true;
+                    self.renaming = Some((id, name, true));
+                }
+                Action::DeleteBoard(id) => self.confirm_delete = Some(id),
+                Action::FlyTo(id) => {
+                    if let Some(r) = self.node(id).map(|n| n.full()) {
+                        self.end_editing();
+                        self.focus(None);
+                        self.select_only(id);
+                        self.fly_to_rect(r, 1.0);
+                    }
+                }
+                Action::OpenExternal(id) => {
+                    if let Some(url) = self.node(id).map(|n| n.url.clone()).filter(|u| !u.is_empty()) {
+                        open_external(&url);
+                    }
+                }
+                Action::CopyUrl(id) => {
+                    if let Some(url) = self.node(id).map(|n| n.url.clone()) {
+                        ctx.copy_text(url);
+                        self.toast("Copied the address", None);
+                    }
+                }
+                Action::Reload(id) | Action::Back(id) | Action::Forward(id) => {
+                    if let Some(b) = self.node(id).and_then(|n| n.browser()) {
+                        match action {
+                            Action::Reload(_) => b.reload(),
+                            Action::Back(_) => b.go_back(),
+                            _ => b.go_forward(),
+                        }
+                    }
+                }
+                Action::EditNote(id) => self.start_editing(id),
+                Action::SetColor(id, c) => {
+                    if self.node(id).is_some_and(|n| n.color != c) {
+                        self.checkpoint();
+                        if let Some(n) = self.node_mut(id) {
+                            n.color = c;
+                        }
+                        self.dirty = true;
+                    }
+                }
+                Action::CloseNode(id) => self.close_nodes(&[id]),
+                Action::RemoveEdge(a, b) => {
+                    self.checkpoint();
+                    self.edges.retain(|e| *e != (a, b));
+                    self.selected_edge = None;
+                    self.dirty = true;
+                    self.toast("Removed the link", Some(("Undo", Action::Undo)));
+                }
+                Action::Branch(parent, url) => self.branch(parent, &url, None),
+                Action::OpenUrl(text) => {
+                    self.url_new_page = false;
+                    self.open_root(&to_url(&text));
+                }
+                Action::ShowFile(path) => {
+                    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
+                    open_external(&dir.to_string_lossy());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn empty_board(name: &str) -> SavedBoard {
+    SavedBoard {
+        name: name.to_string(),
+        pan: [80.0, 60.0],
+        zoom: 0.75,
+        next_id: 1,
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        branch_all: false,
+        updated: store::now_secs(),
+    }
+}
+
+/// The board new users start on: a page and a few notes on how things work.
+pub(super) fn write_welcome_board(id: u64) {
+    let note = |id: u64, pos: [f32; 2], h: f32, color: u8, text: &str| SavedNode {
+        id,
+        kind: Kind::Note,
+        url: String::new(),
+        title: String::new(),
+        text: text.to_string(),
+        color,
+        pos,
+        size: [400.0, h],
+    };
+    let board = SavedBoard {
+        name: "Welcome".into(),
+        pan: [0.0, 0.0],
+        // Zero asks for the board to be fitted to the window when it opens.
+        zoom: 0.0,
+        next_id: 5,
+        nodes: vec![
+            note(
+                1,
+                [0.0, 0.0],
+                330.0,
+                0,
+                "# Welcome to tangle\n\nEvery page is a card on this canvas. Ctrl-click a link (or middle-click it) and it opens as a new card, linked to the page it came from.\n\nYour trail stays on the board, so you can pick it up later.",
+            ),
+            SavedNode {
+                id: 2,
+                kind: Kind::Page,
+                url: START_URL.into(),
+                title: "Graph theory - Wikipedia".into(),
+                text: String::new(),
+                color: 0,
+                pos: [560.0, -40.0],
+                size: [1024.0, 720.0],
+            },
+            note(
+                3,
+                [0.0, 390.0],
+                290.0,
+                2,
+                "# Getting around\n\n- Drag empty space or scroll to pan\n- Ctrl+scroll or pinch to zoom\n- Double-click a card's title to fly to it\n- Ctrl+0 shows the whole board",
+            ),
+            note(
+                4,
+                [0.0, 740.0],
+                330.0,
+                1,
+                "# Make it yours\n\n- Double-click empty canvas for a note\n- Drag the dot on a card's right edge onto another card to link them\n- Shift-drag to select several cards\n- Ctrl+K finds any page, board or command",
+            ),
+        ],
+        edges: vec![(1, 2)],
+        branch_all: false,
+        updated: store::now_secs(),
+    };
+    store::save_board(id, &board);
+}
+
+fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + ab * t)
+}
+
+pub(super) fn ellipsize(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('\u{2026}');
+        out
+    }
+}

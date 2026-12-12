@@ -1,0 +1,514 @@
+//! Painting the canvas: grid, links, cards, the note editor, the minimap.
+
+use super::*;
+use egui::text::{LayoutJob, TextFormat};
+use egui::{CornerRadius, FontId, Stroke, StrokeKind};
+
+const NOTE_TEXT: Color32 = Color32::from_rgb(208, 213, 222);
+
+impl Tangle {
+    /// Paints everything on the canvas and runs the note editor.
+    pub(super) fn paint(&mut self, ui: &mut egui::Ui, now: f64) {
+        let painter = ui.painter_at(self.canvas);
+        self.draw_grid(&painter);
+
+        let hover = if self.over_ui(self.pointer) || self.drag != Drag::None { None } else { self.hit(self.pointer) };
+        let hover_edge = if hover.is_none() && self.drag == Drag::None && !self.over_ui(self.pointer) {
+            self.hit_edge(self.pointer)
+        } else {
+            None
+        };
+        for &(a, b) in &self.edges {
+            if let (Some(na), Some(nb)) = (self.node(a), self.node(b)) {
+                let state = if self.selected_edge == Some((a, b)) {
+                    2
+                } else if hover_edge == Some((a, b)) {
+                    1
+                } else {
+                    0
+                };
+                self.draw_edge(&painter, na, nb, state);
+            }
+        }
+        for node in &self.nodes {
+            self.draw_node(&painter, node, hover, now);
+        }
+        self.note_editor(ui);
+
+        if let Drag::Link(from) = self.drag
+            && let Some(from) = self.node(from)
+        {
+            let c = from.content();
+            let start = self.w2s(pos2(c.max.x, c.center().y));
+            painter.line_segment([start, self.pointer], Stroke::new(2.0, ACCENT));
+            painter.circle_filled(self.pointer, 4.0, ACCENT);
+        }
+        if let Drag::Marquee(start) = self.drag {
+            let r = Rect::from_two_pos(start, self.pointer);
+            painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(122, 162, 247, 22));
+            painter.rect_stroke(r, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        }
+        if self.nodes.is_empty() {
+            self.empty_state(&painter);
+        }
+        self.draw_minimap(&painter);
+        if self.toasts.is_empty() {
+            self.hint(&painter);
+        }
+
+        let cursor = match self.drag {
+            Drag::Pan { moved: true } | Drag::Move { moved: true, .. } | Drag::Minimap => Some(CursorIcon::Grabbing),
+            Drag::Resize { .. } => Some(CursorIcon::ResizeNwSe),
+            Drag::Link(_) => Some(CursorIcon::Crosshair),
+            Drag::Button(..) => Some(CursorIcon::PointingHand),
+            Drag::Marquee(_) => Some(CursorIcon::Crosshair),
+            _ => match hover {
+                Some((_, Part::Header)) => Some(CursorIcon::Grab),
+                Some((_, Part::Grip)) => Some(CursorIcon::ResizeNwSe),
+                Some((_, Part::Port)) => Some(CursorIcon::Crosshair),
+                Some((_, Part::Button(_))) => Some(CursorIcon::PointingHand),
+                Some((id, Part::Content)) if Some(id) == self.focused => {
+                    self.node(id).filter(|n| n.is_page()).map(|n| n.cursor)
+                }
+                Some((_, Part::Content)) => None,
+                None if hover_edge.is_some() => Some(CursorIcon::PointingHand),
+                None if self.minimap_rect().is_some_and(|r| r.contains(self.pointer)) => Some(CursorIcon::PointingHand),
+                None => None,
+            },
+        };
+        if let Some(c) = cursor {
+            ui.ctx().set_cursor_icon(c);
+        }
+    }
+
+    fn draw_grid(&self, painter: &egui::Painter) {
+        painter.rect_filled(self.canvas, 0.0, BG);
+        let mut step = 32.0;
+        while step * self.zoom < 18.0 {
+            step *= 2.0;
+        }
+        let min = self.s2w(self.canvas.min);
+        let max = self.s2w(self.canvas.max);
+        let r = (1.2 * self.zoom.sqrt()).clamp(0.8, 1.6);
+        let mut x = (min.x / step).floor() * step;
+        while x <= max.x {
+            let mut y = (min.y / step).floor() * step;
+            while y <= max.y {
+                painter.circle_filled(self.w2s(pos2(x, y)), r, DOT);
+                y += step;
+            }
+            x += step;
+        }
+    }
+
+    /// `state`: 0 plain, 1 hovered, 2 selected.
+    fn draw_edge(&self, painter: &egui::Painter, a: &Node, b: &Node, state: u8) {
+        let (pts, dir) = self.edge_curve(a, b);
+        let hot = self.is_selected(a.id) || self.is_selected(b.id) || self.focused == Some(a.id) || self.focused == Some(b.id);
+        let color = match state {
+            2 => Color32::from_rgb(160, 190, 255),
+            1 => ACCENT,
+            _ if hot => ACCENT,
+            _ => EDGE,
+        };
+        let width = (2.2 * self.zoom).clamp(1.6, 3.0) + if state > 0 { 1.2 } else { 0.0 };
+        if state == 2 {
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                pts,
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(width + 6.0, Color32::from_rgba_unmultiplied(122, 162, 247, 40)),
+            ));
+        }
+        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, Stroke::new(width, color)));
+        let to = pts[3];
+        let s = (9.0 * self.zoom).clamp(5.0, 12.0);
+        painter.add(egui::Shape::convex_polygon(
+            vec![to, to - vec2(s * dir, s * 0.55), to - vec2(s * dir, -s * 0.55)],
+            color,
+            Stroke::NONE,
+        ));
+        painter.circle_filled(pts[0], (3.5 * self.zoom).clamp(2.0, 4.0), color);
+    }
+
+    fn draw_button(&self, painter: &egui::Painter, b: Btn, rect: Rect, enabled: bool, hovered: bool) {
+        let c = if !enabled {
+            Color32::from_rgb(70, 76, 88)
+        } else if hovered {
+            TEXT
+        } else {
+            DIM
+        };
+        if hovered && enabled {
+            painter.rect_filled(rect.shrink(2.0), 5.0, Color32::from_rgb(42, 46, 56));
+        }
+        let r = rect.shrink(rect.height() * 0.32);
+        let s = Stroke::new(1.6, c);
+        match b {
+            Btn::Back => {
+                painter.line_segment([pos2(r.center().x + r.width() * 0.15, r.min.y), pos2(r.center().x - r.width() * 0.2, r.center().y)], s);
+                painter.line_segment([pos2(r.center().x - r.width() * 0.2, r.center().y), pos2(r.center().x + r.width() * 0.15, r.max.y)], s);
+            }
+            Btn::Forward => {
+                painter.line_segment([pos2(r.center().x - r.width() * 0.15, r.min.y), pos2(r.center().x + r.width() * 0.2, r.center().y)], s);
+                painter.line_segment([pos2(r.center().x + r.width() * 0.2, r.center().y), pos2(r.center().x - r.width() * 0.15, r.max.y)], s);
+            }
+            Btn::Reload => {
+                let center = r.center();
+                let rad = r.width() * 0.45;
+                let pts: Vec<Pos2> = (0..=20)
+                    .map(|k| {
+                        let a = 0.5 + k as f32 / 20.0 * 4.9;
+                        center + vec2(a.cos(), a.sin()) * rad
+                    })
+                    .collect();
+                let tip = pts[20];
+                painter.add(egui::Shape::line(pts, s));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip + vec2(-rad * 0.45, -rad * 0.1), tip + vec2(rad * 0.35, -rad * 0.35), tip + vec2(rad * 0.1, rad * 0.45)],
+                    c,
+                    Stroke::NONE,
+                ));
+            }
+            Btn::Close => {
+                painter.line_segment([r.left_top(), r.right_bottom()], s);
+                painter.line_segment([r.right_top(), r.left_bottom()], s);
+            }
+        }
+    }
+
+    /// Paints one card. Input is handled in `input.rs`; hover comes from `hit`.
+    fn draw_node(&self, painter: &egui::Painter, node: &Node, hover: Option<(u64, Part)>, now: f64) {
+        let id = node.id;
+        let full = self.rect_w2s(node.full());
+        if !full.intersects(self.canvas.expand(40.0)) {
+            return;
+        }
+        let content = self.rect_w2s(node.content());
+        let radius = (10.0 * self.zoom).clamp(2.0, 10.0);
+        let selected = self.is_selected(id);
+        let focused = self.focused == Some(id);
+        let pointed = self.outline_hover == Some(id);
+        let hover_part = hover.filter(|(h, _)| *h == id).map(|(_, p)| p);
+
+        let shadow = egui::epaint::Shadow {
+            offset: [0, (6.0 * self.zoom) as i8],
+            blur: (28.0 * self.zoom).clamp(4.0, 28.0) as u8,
+            spread: 0,
+            color: Color32::from_black_alpha(if selected { 150 } else { 110 }),
+        };
+        painter.add(shadow.as_shape(full, radius));
+
+        if node.is_page() {
+            self.draw_page(painter, node, full, content, radius, focused || selected, hover_part, now);
+        } else {
+            self.draw_note(painter, node, full, radius);
+        }
+
+        let border = if focused || selected {
+            Stroke::new(2.0, ACCENT)
+        } else if pointed {
+            Stroke::new(2.0, Color32::from_rgb(160, 190, 255))
+        } else if node.is_page() {
+            Stroke::new(1.0, CARD_EDGE)
+        } else {
+            Stroke::new(1.0, node.note_color().gamma_multiply(0.45))
+        };
+        painter.rect_stroke(full, radius, border, StrokeKind::Outside);
+        if pointed {
+            painter.rect_stroke(full.expand(5.0), radius + 5.0, Stroke::new(3.0, ACCENT.gamma_multiply(0.35)), StrokeKind::Outside);
+        }
+
+        // Resize grip and link port, shown when they can be used.
+        let resizing = matches!(self.drag, Drag::Resize { id: r, .. } if r == id);
+        if (selected && self.selected.len() == 1) || hover_part == Some(Part::Grip) || resizing {
+            let c = content.max - vec2(3.0, 3.0);
+            let color = if hover_part == Some(Part::Grip) || resizing { ACCENT } else { DIM };
+            for k in [6.0, 11.0] {
+                painter.line_segment([c - vec2(k, 0.0), c - vec2(0.0, k)], Stroke::new(1.5, color));
+            }
+        }
+        let linking = matches!(self.drag, Drag::Link(_));
+        if selected || focused || hover_part.is_some() || linking {
+            let port_c = pos2(content.max.x, content.center().y);
+            let port_r = (6.0 * self.zoom).clamp(4.0, 7.0);
+            let fill = if hover_part == Some(Part::Port) { ACCENT } else { CARD };
+            painter.circle(port_c, port_r, fill, Stroke::new(1.5, ACCENT));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_page(&self, painter: &egui::Painter, node: &Node, full: Rect, content: Rect, radius: f32, lit: bool, hover_part: Option<Part>, now: f64) {
+        let header = Rect::from_min_max(full.min, pos2(full.max.x, content.min.y));
+        painter.rect_filled(full, radius, CARD);
+
+        // Page content: live frame, or the last one we saw.
+        let content_radius = CornerRadius { nw: 0, ne: 0, sw: radius as u8, se: radius as u8 };
+        if let Some(tex) = &node.texture {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.add(egui::epaint::RectShape::filled(content, content_radius, Color32::WHITE).with_texture(tex.id(), uv));
+            if node.page.is_none() || node.waking {
+                painter.rect_filled(content, content_radius, Color32::from_black_alpha(26));
+            }
+        } else {
+            painter.rect_filled(content, content_radius, Color32::from_rgb(245, 246, 248));
+            let size = 15.0 * self.zoom;
+            if size > 4.0 {
+                painter.text(
+                    content.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if node.page.is_some() { "Loading\u{2026}" } else { "Asleep" },
+                    FontId::proportional(size),
+                    Color32::from_rgb(140, 146, 158),
+                );
+            }
+        }
+        if let Some((r, tex)) = &node.popup {
+            let min = self.w2s(node.content().min + r.min.to_vec2());
+            let rect = Rect::from_min_size(min, r.size() * self.zoom);
+            painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+
+        // Header: favicon, title, site, loading bar, buttons.
+        let font = 13.0 * self.zoom;
+        let pad = 12.0 * self.zoom;
+        let buttons = self.header_buttons(node);
+        let buttons_w = if buttons.is_some() { header.height() * 4.0 } else { 0.0 };
+        let favicon = self.favicons.get(&node.site()).and_then(|t| t.as_ref());
+        if font < 9.0 {
+            // Too small to read in the header: label the card from above instead.
+            let x0 = full.min.x + 2.0;
+            let mut x = x0;
+            if let Some(f) = favicon {
+                let r = Rect::from_min_size(pos2(x, full.min.y - 19.0), vec2(14.0, 14.0));
+                painter.image(f.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                x += 19.0;
+            }
+            let mut job = LayoutJob::simple_singleline(
+                node.label(),
+                FontId::new(11.5, strong()),
+                if lit { TEXT } else { Color32::from_rgb(170, 176, 188) },
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0)).max(120.0));
+            let galley = painter.layout_job(job);
+            painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, TEXT);
+        } else {
+            let mut x = header.min.x + pad;
+            if let Some(f) = favicon {
+                let s = font * 1.15;
+                let r = Rect::from_center_size(pos2(x + s / 2.0, header.center().y), vec2(s, s));
+                painter.image(f.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                x += s + pad * 0.6;
+            }
+            let host_galley = painter.layout_no_wrap(node.site(), FontId::proportional(font * 0.92), DIM);
+            let avail = header.max.x - x - pad - buttons_w - host_galley.size().x - pad;
+            let mut job = LayoutJob::simple_singleline(
+                node.label(),
+                FontId::new(font, strong()),
+                if lit { TEXT } else { Color32::from_rgb(196, 201, 210) },
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(10.0));
+            let title = painter.layout_job(job);
+            let ty = header.center().y - title.size().y / 2.0;
+            let title_w = title.size().x;
+            painter.galley(pos2(x, ty), title, TEXT);
+            if avail > 40.0 {
+                painter.galley(pos2(x + title_w + pad * 0.8, header.center().y - host_galley.size().y / 2.0), host_galley, DIM);
+            }
+        }
+        if let Some(buttons) = buttons {
+            for (b, r) in buttons {
+                let enabled = match b {
+                    Btn::Back => node.can_back,
+                    Btn::Forward => node.can_forward,
+                    Btn::Reload => node.page.is_some(),
+                    Btn::Close => true,
+                };
+                self.draw_button(painter, b, r, enabled, hover_part == Some(Part::Button(b)));
+            }
+        }
+        if node.loading && node.page.is_some() {
+            let t = (now * 0.9).fract() as f32;
+            let w = header.width() * 0.25;
+            let x0 = header.min.x + (header.width() + w) * t - w;
+            let bar = Rect::from_min_max(pos2(x0.max(header.min.x), content.min.y - 2.0), pos2((x0 + w).min(header.max.x), content.min.y));
+            painter.rect_filled(bar, 0.0, ACCENT);
+        }
+    }
+
+    fn draw_note(&self, painter: &egui::Painter, node: &Node, full: Rect, radius: f32) {
+        let color = node.note_color();
+        painter.rect_filled(full, radius, mix(CARD, color, 0.14));
+        // A strip of the note's color along the top.
+        let strip = Rect::from_min_size(full.min, vec2(full.width(), (5.0 * self.zoom).clamp(2.0, 5.0)));
+        painter.rect_filled(strip, CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, color);
+        if self.editing == Some(node.id) {
+            return;
+        }
+        let size = NOTE_FONT * self.zoom;
+        let pad = 18.0 * self.zoom;
+        let inner = full.shrink(pad);
+        if size < 3.5 {
+            // Too small for text: suggest its lines instead.
+            let lines = node.text.lines().filter(|l| !l.trim().is_empty()).count().min(6);
+            for i in 0..lines {
+                let y = inner.min.y + i as f32 * 26.0 * self.zoom + 4.0 * self.zoom;
+                let w = inner.width() * if i == 0 { 0.6 } else { 0.9 };
+                painter.line_segment([pos2(inner.min.x, y), pos2(inner.min.x + w, y)], Stroke::new((4.0 * self.zoom).max(1.0), color.gamma_multiply(0.4)));
+            }
+            return;
+        }
+        let text = if node.text.trim().is_empty() { "Empty note" } else { node.text.as_str() };
+        let job = note_job(text, size, inner.width(), false);
+        let galley = painter.layout_job(job);
+        painter.with_clip_rect(inner.expand(2.0).intersect(self.canvas)).galley(inner.min, galley, NOTE_TEXT);
+    }
+
+    /// The text field over the note being edited. It covers the whole note, so a
+    /// click anywhere on the note stays in it. The note grows to fit its text.
+    fn note_editor(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.editing else { return };
+        let Some(node) = self.node(id) else { return };
+        let size = NOTE_FONT * self.zoom;
+        let pad = 18.0 * self.zoom;
+        let rect = self.rect_w2s(node.full());
+        let mut text = node.text.clone();
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+            ui.painter().layout_job(note_job(buf.as_str(), size, wrap, true))
+        };
+        let margin = pad.round().clamp(0.0, 120.0) as i8;
+        let output = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                egui::TextEdit::multiline(&mut text)
+                    .id(Id::unique(("note-edit", id)))
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(margin)))
+                    .desired_width(rect.width())
+                    .min_size(rect.size())
+                    .hint_text(egui::RichText::new("Write something\u{2026}").size(size).color(DIM))
+                    .layouter(&mut layouter)
+                    .show(ui)
+            })
+            .inner;
+        if self.edit_focus > 0 {
+            self.edit_focus -= 1;
+            output.response.request_focus();
+        }
+        let needed = (output.galley.size().y + pad * 2.0) / self.zoom + 6.0;
+        let mut changed = false;
+        if let Some(n) = self.node_mut(id) {
+            if n.text != text {
+                n.text = text;
+                changed = true;
+            }
+            if needed > n.size.y {
+                n.size.y = needed;
+            }
+        }
+        self.dirty |= changed;
+        if self.edit_focus == 0 && !output.response.has_focus() && !ui.ctx().memory(|m| m.has_focus(output.response.id)) {
+            self.end_editing();
+        }
+    }
+
+    fn draw_minimap(&self, painter: &egui::Painter) {
+        let (Some(rect), Some((wc, mc, scale))) = (self.minimap_rect(), self.minimap_map()) else { return };
+        painter.rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(19, 21, 27, 235));
+        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
+        let map = |p: Pos2| mc + (p - wc) * scale;
+        let clip = painter.with_clip_rect(rect.shrink(2.0));
+        for n in &self.nodes {
+            let r = Rect::from_min_max(map(n.full().min), map(n.full().max));
+            let r = if r.width() < 2.0 || r.height() < 2.0 { r.expand(1.0) } else { r };
+            let fill = if self.is_selected(n.id) || self.focused == Some(n.id) {
+                ACCENT
+            } else if n.is_page() {
+                Color32::from_rgb(72, 80, 98)
+            } else {
+                n.note_color().gamma_multiply(0.75)
+            };
+            clip.rect_filled(r, 1.5, fill);
+        }
+        let view = Rect::from_min_max(map(self.s2w(self.canvas.min)), map(self.s2w(self.canvas.max)));
+        clip.rect_filled(view, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 10));
+        clip.rect_stroke(view, 2.0, Stroke::new(1.2, Color32::from_rgba_unmultiplied(200, 214, 255, 170)), StrokeKind::Inside);
+    }
+
+    fn empty_state(&self, painter: &egui::Painter) {
+        let c = self.canvas.center();
+        painter.text(c - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "This board is empty", FontId::new(20.0, strong()), TEXT);
+        painter.text(
+            c + vec2(0.0, 14.0),
+            egui::Align2::CENTER_CENTER,
+            "Ctrl+T opens a page. Double-click anywhere for a note.",
+            FontId::proportional(14.0),
+            DIM,
+        );
+    }
+
+    fn hint(&self, painter: &egui::Painter) {
+        let page_focused = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
+        let text = if self.editing.is_some() {
+            "Esc or click outside the note to finish.   # starts a heading, - a list."
+        } else if page_focused {
+            "Ctrl-click or middle-click a link to branch it.   Click outside the page to leave it."
+        } else if self.selected.len() > 1 {
+            "Drag a header to move them together.   Delete removes them."
+        } else {
+            return;
+        };
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.5), DIM);
+        let size = galley.size() + vec2(28.0, 14.0);
+        let rect = Rect::from_center_size(pos2(self.canvas.center().x, self.canvas.max.y - 26.0), size);
+        painter.rect_filled(rect, 999.0, Color32::from_rgba_unmultiplied(22, 25, 31, 230));
+        painter.rect_stroke(rect, 999.0, Stroke::new(1.0, CARD_EDGE), StrokeKind::Inside);
+        painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM);
+    }
+}
+
+/// Lays out a note: "# " lines as headings, "- " lines as bullets. With `raw`
+/// every character stays (for the editor); otherwise markers become bullets.
+pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let body = TextFormat {
+        font_id: FontId::proportional(size),
+        color: NOTE_TEXT,
+        line_height: Some(size * 1.42),
+        ..Default::default()
+    };
+    let heading = TextFormat {
+        font_id: FontId::new(size * 1.3, strong()),
+        color: TEXT,
+        line_height: Some(size * 1.75),
+        ..Default::default()
+    };
+    let marker = |f: &TextFormat| TextFormat { color: DIM, ..f.clone() };
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(rest) = line.strip_prefix("# ") {
+            if raw {
+                job.append("# ", 0.0, marker(&heading));
+            }
+            job.append(rest, 0.0, heading.clone());
+        } else if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            if raw {
+                job.append(&line[..2], 0.0, marker(&body));
+            } else {
+                job.append("\u{2022}  ", 0.0, marker(&body));
+            }
+            job.append(rest, 0.0, body.clone());
+        } else {
+            job.append(line, 0.0, body.clone());
+        }
+        if i + 1 < lines.len() {
+            job.append("\n", 0.0, body.clone());
+        }
+    }
+    job
+}
+
+/// `a` tinted toward `b` by `t`.
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}

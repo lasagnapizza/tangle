@@ -1,0 +1,238 @@
+//! Live pages: pulling frames and requests out of CEF, and which pages stay awake.
+
+use super::*;
+use crate::browser::{self, PageRequest};
+use egui::TextureOptions;
+
+impl Tangle {
+    /// Pulls titles, frames and requests out of the live pages.
+    pub(super) fn sync_pages(&mut self, ctx: &egui::Context, now: f64) {
+        let mut requests = Vec::new();
+        let mut closed = Vec::new();
+        let mut favicons = Vec::new();
+        let mut fetch = Vec::new();
+        for node in &mut self.nodes {
+            let Some(page) = node.page.clone() else { continue };
+            let Ok(mut s) = page.try_borrow_mut() else { continue };
+            if !s.title.is_empty() && s.title != node.title {
+                node.title = s.title.clone();
+                self.dirty = true;
+            }
+            if !s.url.is_empty() && s.url != node.url && !node.waking {
+                node.url = s.url.clone();
+                self.dirty = true;
+            }
+            if let Some(url) = s.favicon_url.clone()
+                && node.favicon_url.as_ref() != Some(&url)
+            {
+                node.favicon_url = Some(url.clone());
+                fetch.push((node.site(), page.clone(), url));
+            }
+            if let Some(img) = s.favicon_image.take() {
+                favicons.push((node.site(), img));
+            }
+            node.find = s.find;
+            node.loading = s.loading;
+            node.can_back = s.can_back;
+            node.can_forward = s.can_forward;
+            node.cursor = s.cursor;
+            if node.waking && !s.loading && s.frame.is_some() {
+                node.waking = false;
+            }
+            if s.frame_dirty && !node.waking {
+                s.frame_dirty = false;
+                if let Some(img) = s.frame.clone() {
+                    match &mut node.texture {
+                        Some(t) => t.set(egui::ImageData::Color(img.clone()), TextureOptions::LINEAR),
+                        None => {
+                            node.texture = Some(ctx.load_texture(
+                                format!("page-{}", node.id),
+                                egui::ImageData::Color(img.clone()),
+                                TextureOptions::LINEAR,
+                            ))
+                        }
+                    }
+                    node.last_image = Some(img);
+                    node.thumb_dirty = true;
+                }
+            }
+            match (s.popup_rect, s.popup_frame.clone()) {
+                (Some(rect), Some(img)) => {
+                    if s.popup_dirty || node.popup.is_none() {
+                        s.popup_dirty = false;
+                        match &mut node.popup {
+                            Some((r, t)) => {
+                                *r = rect;
+                                t.set(egui::ImageData::Color(img), TextureOptions::LINEAR);
+                            }
+                            None => {
+                                let t = ctx.load_texture(
+                                    format!("popup-{}", node.id),
+                                    egui::ImageData::Color(img),
+                                    TextureOptions::LINEAR,
+                                );
+                                node.popup = Some((rect, t));
+                            }
+                        }
+                    }
+                }
+                _ => node.popup = None,
+            }
+            for r in s.requests.drain(..) {
+                requests.push((node.id, r));
+            }
+            if s.closed {
+                closed.push(node.id);
+            }
+        }
+        for (site, img) in favicons {
+            store::save_favicon(&site, &img);
+            let tex = ctx.load_texture(format!("favicon-{site}"), egui::ImageData::Color(Arc::new(img)), TextureOptions::LINEAR);
+            self.favicons.insert(site, Some(tex));
+        }
+        for (site, page, url) in fetch {
+            // Known sites keep the icon they have; new ones get theirs fetched.
+            self.ensure_favicon(&site);
+            if !matches!(self.favicons.get(&site), Some(Some(_))) {
+                browser::fetch_favicon(&page, &url);
+            }
+        }
+        for id in closed {
+            if let Some(n) = self.node_mut(id) {
+                n.page = None;
+                n.hidden = false;
+            }
+        }
+        for (id, r) in requests {
+            if debug() {
+                let what = match &r {
+                    PageRequest::Branch(u) => format!("branch {u}"),
+                    PageRequest::Adopt(_) => "adopt popup".to_string(),
+                    PageRequest::ContextMenu { link } => format!("menu link={link}"),
+                    PageRequest::Download { path, done } => format!("download {} done={done}", path.display()),
+                };
+                eprintln!("tangle: request from {id}: {what}");
+            }
+            match r {
+                PageRequest::Branch(url) => self.branch(id, &url, None),
+                PageRequest::Adopt(state) => {
+                    let url = state.borrow().url.clone();
+                    self.branch(id, &url, Some(state));
+                }
+                PageRequest::ContextMenu { link } => {
+                    self.menu = Some(Menu { kind: MenuKind::Page { node: id, link }, pos: self.pointer });
+                }
+                PageRequest::Download { path, done } => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    if done {
+                        self.toast(format!("Downloaded {name}"), Some(("Show", Action::ShowFile(path))));
+                    } else {
+                        self.toast(format!("Downloading {name}\u{2026}"), None);
+                    }
+                }
+            }
+        }
+        let _ = now;
+    }
+
+    /// Decides which pages stay live, which sleep, and at what resolution they render.
+    pub(super) fn manage_pages(&mut self, now: f64) {
+        let settled = now - self.last_zoom_change > 0.25 && self.fly.is_none();
+        let dsf = self.target_dsf();
+        let view = self.canvas.expand(120.0);
+        let mut waiting = Vec::new();
+        for i in 0..self.nodes.len() {
+            let screen = self.rect_w2s(self.nodes[i].full());
+            let visible = screen.intersects(view);
+            let node = &mut self.nodes[i];
+            if visible {
+                node.last_visible = now;
+            }
+            if let Some(host) = node.host() {
+                if visible && node.hidden {
+                    host.was_hidden(0);
+                    node.hidden = false;
+                } else if !visible && !node.hidden {
+                    host.was_hidden(1);
+                    node.hidden = true;
+                }
+                if visible && settled && (node.dsf - dsf).abs() > 0.01 {
+                    node.dsf = dsf;
+                    if let Some(page) = &node.page
+                        && let Ok(mut s) = page.try_borrow_mut()
+                    {
+                        s.dsf = dsf;
+                    }
+                    host.notify_screen_info_changed();
+                    host.was_resized();
+                }
+            } else if node.is_page() && node.page.is_none() && visible && screen.width() >= MIN_LIVE_WIDTH {
+                // Biggest on screen first.
+                waiting.push((screen.area(), node.id));
+            }
+        }
+        if !settled {
+            return;
+        }
+        waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // Wake at most two per frame; make room by sleeping pages nobody can see.
+        for (_, id) in waiting.into_iter().take(2) {
+            if self.live_count() >= max_live() && !self.sleep_oldest_hidden(view) {
+                break;
+            }
+            let branch_all = self.branch_all;
+            if let Some(node) = self.node_mut(id) {
+                node.dsf = dsf;
+                node.page = Some(browser::open(
+                    &node.url,
+                    (node.size.x as i32, node.size.y as i32),
+                    dsf,
+                    branch_all,
+                ));
+                node.waking = node.texture.is_some();
+                node.hidden = false;
+                node.loading = true;
+            }
+        }
+        while self.live_count() > max_live() {
+            if !self.sleep_oldest_hidden(view) {
+                break;
+            }
+        }
+    }
+
+    /// Closes the live page seen longest ago that is off screen. Its last frame stays.
+    pub(super) fn sleep_oldest_hidden(&mut self, view: Rect) -> bool {
+        let victim = self
+            .nodes
+            .iter()
+            .filter(|n| n.page.is_some() && Some(n.id) != self.focused)
+            .filter(|n| !self.rect_w2s(n.full()).intersects(view))
+            .min_by(|a, b| a.last_visible.total_cmp(&b.last_visible))
+            .map(|n| n.id);
+        let Some(id) = victim else { return false };
+        if let Some(n) = self.node_mut(id) {
+            if let Some(host) = n.host() {
+                host.close_browser(1);
+            }
+            n.page = None;
+            n.popup = None;
+            n.loading = false;
+            if crate::app::debug() {
+                eprintln!("tangle: sleep page {id}");
+            }
+        }
+        true
+    }
+
+    /// Loads a site's saved favicon, once.
+    pub(super) fn ensure_favicon(&mut self, site: &str) {
+        if site.is_empty() || self.favicons.contains_key(site) {
+            return;
+        }
+        let tex = store::load_favicon(site).map(|img| {
+            self.ctx.load_texture(format!("favicon-{site}"), egui::ImageData::Color(Arc::new(img)), TextureOptions::LINEAR)
+        });
+        self.favicons.insert(site.to_string(), tex);
+    }
+}

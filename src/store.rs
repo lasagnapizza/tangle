@@ -1,10 +1,29 @@
-//! Saving the canvas: a JSON file for the graph, a PNG per node for its last frame.
+//! Saving: one JSON file per board, a PNG per page for its last frame, a PNG
+//! per site for its favicon, and a small state file for what was open.
+//!
+//! ```text
+//! <data>/state.json            current board, sidebar and minimap
+//! <data>/boards/<id>.json      a board: camera, cards, links
+//! <data>/thumbs/<id>/<node>.png
+//! <data>/favicons/<host>.png
+//! <data>/profile/              Chromium's profile (cookies, logins)
+//! ```
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, Default)]
-pub struct SavedCanvas {
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Page,
+    Note,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SavedBoard {
+    #[serde(default)]
+    pub name: String,
     pub pan: [f32; 2],
     pub zoom: f32,
     pub next_id: u64,
@@ -12,50 +31,173 @@ pub struct SavedCanvas {
     pub edges: Vec<(u64, u64)>,
     #[serde(default)]
     pub branch_all: bool,
+    /// Seconds since the epoch, for ordering boards.
+    #[serde(default)]
+    pub updated: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct SavedNode {
     pub id: u64,
+    #[serde(default)]
+    pub kind: Kind,
+    #[serde(default)]
     pub url: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub color: u8,
     pub pos: [f32; 2],
     pub size: [f32; 2],
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct AppState {
+    pub board: u64,
+    #[serde(default = "yes")]
+    pub sidebar: bool,
+    #[serde(default = "yes")]
+    pub minimap: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A board as the sidebar lists it.
+#[derive(Clone)]
+pub struct BoardInfo {
+    pub id: u64,
+    pub name: String,
+    pub cards: usize,
+    pub updated: u64,
+}
+
 pub fn data_dir() -> PathBuf {
-    let dir = std::env::var_os("TANGLE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| ".".into()).join("tangle"));
-    let _ = std::fs::create_dir_all(dir.join("thumbs"));
-    dir
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("TANGLE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| ".".into()).join("tangle"));
+        for sub in ["boards", "thumbs", "favicons"] {
+            let _ = std::fs::create_dir_all(dir.join(sub));
+        }
+        migrate(&dir);
+        dir
+    })
+    .clone()
 }
 
-fn canvas_path() -> PathBuf {
-    data_dir().join("canvas.json")
+/// The first version kept a single canvas in canvas.json: make it board 1.
+fn migrate(dir: &std::path::Path) {
+    let old = dir.join("canvas.json");
+    if !old.exists() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&old) else { return };
+    let Ok(mut board) = serde_json::from_str::<SavedBoard>(&text) else { return };
+    if board.name.is_empty() {
+        board.name = "My first board".into();
+    }
+    let _ = std::fs::write(dir.join("boards/1.json"), serde_json::to_string_pretty(&board).unwrap_or_default());
+    let _ = std::fs::create_dir_all(dir.join("thumbs/1"));
+    if let Ok(entries) = std::fs::read_dir(dir.join("thumbs")) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "png") {
+                let _ = std::fs::rename(&p, dir.join("thumbs/1").join(e.file_name()));
+            }
+        }
+    }
+    let _ = std::fs::rename(&old, dir.join("canvas.json.migrated"));
 }
 
-fn thumb_path(id: u64) -> PathBuf {
-    data_dir().join("thumbs").join(format!("{id}.png"))
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
-pub fn load() -> Option<SavedCanvas> {
-    let text = std::fs::read_to_string(canvas_path()).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn save(canvas: &SavedCanvas) {
-    let path = canvas_path();
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(text) = serde_json::to_string_pretty(canvas)
-        && std::fs::write(&tmp, text).is_ok()
-    {
+fn write_atomic(path: &std::path::Path, text: &str) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, text).is_ok() {
         let _ = std::fs::rename(tmp, path);
     }
 }
 
-/// Writes a downscaled PNG of a node's last frame.
-pub fn save_thumb(id: u64, image: &egui::ColorImage) {
+pub fn load_state() -> AppState {
+    std::fs::read_to_string(data_dir().join("state.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(AppState { board: 0, sidebar: true, minimap: true })
+}
+
+pub fn save_state(state: &AppState) {
+    if let Ok(text) = serde_json::to_string_pretty(state) {
+        write_atomic(&data_dir().join("state.json"), &text);
+    }
+}
+
+fn board_path(id: u64) -> PathBuf {
+    data_dir().join("boards").join(format!("{id}.json"))
+}
+
+pub fn list_boards() -> Vec<BoardInfo> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(data_dir().join("boards")) else { return out };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(id) = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        if let Some(b) = load_board(id) {
+            out.push(BoardInfo { id, name: b.name, cards: b.nodes.len(), updated: b.updated });
+        }
+    }
+    out.sort_by(|a, b| b.updated.cmp(&a.updated).then(a.id.cmp(&b.id)));
+    out
+}
+
+pub fn load_board(id: u64) -> Option<SavedBoard> {
+    let text = std::fs::read_to_string(board_path(id)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn save_board(id: u64, board: &SavedBoard) {
+    if let Ok(text) = serde_json::to_string_pretty(board) {
+        write_atomic(&board_path(id), &text);
+    }
+}
+
+pub fn new_board_id() -> u64 {
+    list_boards().iter().map(|b| b.id).max().unwrap_or(0) + 1
+}
+
+pub fn delete_board(id: u64) {
+    let _ = std::fs::remove_file(board_path(id));
+    let _ = std::fs::remove_dir_all(data_dir().join("thumbs").join(id.to_string()));
+}
+
+fn thumb_path(board: u64, id: u64) -> PathBuf {
+    data_dir().join("thumbs").join(board.to_string()).join(format!("{id}.png"))
+}
+
+/// Writes a downscaled PNG of a page's last frame.
+pub fn save_thumb(board: u64, id: u64, image: &egui::ColorImage) {
+    let path = thumb_path(board, id);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let [w, h] = image.resolution();
     let mut rgba = Vec::with_capacity(w * h * 4);
     for p in image.pixels() {
@@ -69,15 +211,65 @@ pub fn save_thumb(id: u64, image: &egui::ColorImage) {
     } else {
         buf
     };
-    let _ = buf.save(thumb_path(id));
+    let _ = buf.save(path);
 }
 
-pub fn load_thumb(id: u64) -> Option<egui::ColorImage> {
-    let img = image::open(thumb_path(id)).ok()?.to_rgba8();
+pub fn load_thumb(board: u64, id: u64) -> Option<egui::ColorImage> {
+    load_png(&thumb_path(board, id))
+}
+
+/// Removes snapshots of pages that are no longer on the board.
+pub fn prune_thumbs(board: u64, keep: &[u64]) {
+    let Ok(entries) = std::fs::read_dir(data_dir().join("thumbs").join(board.to_string())) else { return };
+    for e in entries.flatten() {
+        let id = e.path().file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok());
+        if id.is_some_and(|id| !keep.contains(&id)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn favicon_path(host: &str) -> PathBuf {
+    let safe: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    data_dir().join("favicons").join(format!("{safe}.png"))
+}
+
+pub fn save_favicon(host: &str, image: &egui::ColorImage) {
+    let [w, h] = image.resolution();
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for p in image.pixels() {
+        rgba.extend_from_slice(&p.to_srgba_unmultiplied());
+    }
+    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+        let _ = buf.save(favicon_path(host));
+    }
+}
+
+pub fn load_favicon(host: &str) -> Option<egui::ColorImage> {
+    load_png(&favicon_path(host))
+}
+
+fn load_png(path: &std::path::Path) -> Option<egui::ColorImage> {
+    let img = image::open(path).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
-pub fn remove_thumb(id: u64) {
-    let _ = std::fs::remove_file(thumb_path(id));
+/// Where downloads go: the user's Downloads folder, with a free file name.
+pub fn download_path(name: &str) -> PathBuf {
+    let dir = dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| ".".into()));
+    let _ = std::fs::create_dir_all(&dir);
+    let name = if name.trim().is_empty() { "download" } else { name };
+    let mut path = dir.join(name);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
 }

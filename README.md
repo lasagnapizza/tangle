@@ -29,7 +29,8 @@ Then, on Linux:
 `~/.local/lib/tangle`. It links `~/.local/bin/tangle` and adds an app-menu
 entry and an icon. CEF's library ships with debug info. The installer strips
 it, so the install is about 400 MB instead of 1.6 GB. Run it again to update.
-`PREFIX=/somewhere ./install.sh` installs under another prefix.
+`PREFIX=/somewhere ./install.sh` installs under another prefix. The app-menu
+entry also offers tangle under "Open with" for web pages and links.
 
 To run from the source tree instead:
 
@@ -41,8 +42,12 @@ To run from the source tree instead:
 ## Use
 
 Boards are separate canvases, listed in the sidebar with an outline of the
-current board's cards. Cards are either pages or notes. Ctrl+K finds any card,
-board or command.
+current board's cards. Cards are either pages or notes. Ctrl+K finds any card
+on any board, any board, or a command.
+
+tangle runs once per profile. Starting it again (from the menu, or as
+`tangle <address or file>`) brings the open window forward and opens what was
+given there.
 
 | Do | How |
 | --- | --- |
@@ -52,6 +57,9 @@ board or command.
 | Branch every link | Toolbar toggle "Branch every link" |
 | Navigate the active page | Ctrl+L, type, Enter. Back and forward: Alt+Left/Right, mouse back/forward buttons, or the arrows in its header. |
 | Find in the page | Ctrl+F. Enter and Shift+Enter step through matches. |
+| Change a site's text size | Right-click a page: "Text size", or Ctrl+K "Larger text" / "Smaller text" |
+| See where a link goes | Point at it: its address shows at the bottom of the card |
+| Open files | Drop them on the canvas, or pass them to `tangle` |
 | Write a note | Double-click empty canvas, press N, or "+ Note". `# ` makes a heading and `- ` a bullet. Click outside to finish. Right-click a note to recolor it. |
 | Edit a note | Double-click it, or select it and press Enter |
 | Select | Click a card. Shift-click adds to the selection. Shift-drag on empty canvas draws a box. Ctrl+A selects all. |
@@ -65,10 +73,13 @@ board or command.
 | Zoom | Ctrl+scroll or pinch, Ctrl+= and Ctrl+-, Ctrl+1 for 100% |
 | See the whole board | Ctrl+0, or click the zoom level in the toolbar |
 | Jump around | Click or drag in the minimap (bottom right), or click a card in the sidebar |
+| Step through cards | Tab and Shift+Tab, in outline order |
 | Boards | "+" next to BOARDS creates one. Double-click a board to rename it. Right-click for Rename and Delete. |
 | Sidebar | Ctrl+B (Ctrl+Shift+B while a page has the keyboard) |
 | Copy the board as Markdown | Ctrl+K, "Copy board as Markdown": an outline of pages as links, with the notes |
 | Downloads | Saved to your Downloads folder, with a toast to show the file |
+| Settings | Ctrl+, or the gear in the toolbar: search engine, pages kept awake, minimap, text sizes |
+| See the welcome board again | Ctrl+K, "Show the welcome board" |
 | Quit | Ctrl+Q |
 
 ## Data
@@ -76,7 +87,7 @@ board or command.
 Everything lives in `~/.local/share/tangle` (`TANGLE_HOME` overrides):
 
 - `boards/<id>.json`: one file per board (cards, links, view)
-- `state.json`: the open board, sidebar and minimap
+- `state.json`: the open board, sidebar, minimap and settings
 - `thumbs/<board>/<card>.png`: each page's last frame, shown while it sleeps
 - `favicons/`: site icons
 - `profile/`: the browser profile (cookies, logins)
@@ -92,9 +103,13 @@ first start, and is kept as `canvas.json.migrated`.
 - Pages render at a resolution that follows the zoom (the device scale
   factor is updated once zooming settles), so text stays sharp up close and
   zoomed-out pages cost less.
-- At most 6 pages stay live (`TANGLE_MAX_LIVE` overrides). An off-screen page
-  stops painting; when a visible page needs a slot, the page seen longest ago
-  is closed and keeps its last frame. It reloads when it comes back.
+- At most 6 pages stay live (Settings, or `TANGLE_MAX_LIVE`). An off-screen
+  page stops painting; when a visible page needs a slot, the page seen longest
+  ago is closed and keeps its last frame. It reloads when it comes back and
+  scrolls to where it was: a small script reports the scroll position through
+  the console when scrolling stops, and it is saved with the card.
+- A second launch is caught by Chromium's own process singleton, which hands
+  its arguments to the running app (`on_already_running_app_relaunch`).
 - Branches come from Chromium's own callbacks: `on_open_urlfrom_tab` for
   Ctrl/middle clicks, `on_before_popup` for `target=_blank` and
   `window.open` (the popup stays a real popup, so sign-in flows that talk to
@@ -135,6 +150,10 @@ keyboard input:
 - migrating an old `canvas.json`
 - `install.sh` into a scratch prefix, the installed release binary, and quitting
   it with Ctrl+Q
+- a second launch with an address, a relative file path or nothing; scroll
+  kept across sleep, board switches and restarts; search across boards; the
+  link address; text size; files dropped from another X11 app; Tab stepping;
+  Settings and the search engine
 
 An earlier build also ran on a Wayland desktop with Vulkan.
 
@@ -148,6 +167,8 @@ Not done or not checked:
 - DOM `event.code` is empty because no native key codes are sent; `key` and
   `keyCode` are set.
 - Stock CEF has no Widevine, so DRM video (Netflix, Spotify) will not play.
-- Sleeping pages reload from their URL and lose scroll position and form state.
+- Sleeping pages reload from their URL and lose form state. Scroll position is
+  kept for the page itself, not for scrolling boxes inside it.
+- A second launch from a terminal prints some Chromium noise before it exits.
 
 `TANGLE_DEBUG=1` logs input, actions, page requests and console messages to stderr.

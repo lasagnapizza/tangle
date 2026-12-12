@@ -42,6 +42,13 @@ fn main() -> ExitCode {
         return ExitCode::from(code.max(0) as u8);
     }
 
+    // Addresses and files named on the command line open as pages. If tangle
+    // is already running, CEF hands them to it instead (see below).
+    let launch: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
+    if !launch.is_empty() {
+        browser::post_launch(&launch, &std::env::current_dir().unwrap_or_default());
+    }
+
     let data = store::data_dir();
     let profile = data.join("profile");
     let settings = Settings {
@@ -62,6 +69,12 @@ fn main() -> ExitCode {
         std::ptr::null_mut(),
     ) != 1
     {
+        // One tangle per profile: a second launch passes its arguments to the
+        // running one (on_already_running_app_relaunch there) and stops here.
+        if get_exit_code() == sys::cef_resultcode_t::CEF_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED as i32 {
+            eprintln!("tangle: already running, passed this on to it");
+            return ExitCode::SUCCESS;
+        }
         eprintln!("tangle: CEF failed to initialize (see {})", data.join("cef.log").display());
         return ExitCode::FAILURE;
     }

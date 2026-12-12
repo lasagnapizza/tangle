@@ -725,6 +725,16 @@ impl eframe::App for Tangle {
         self.ppp = ctx.pixels_per_point();
 
         self.sync_pages(&ctx, now);
+
+        // Another launch of tangle (or the command line) asked for these.
+        for url in crate::browser::take_inbox() {
+            if !url.is_empty() {
+                self.actions.push(Action::OpenUrl(url));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
         let title = format!("{} - tangle", self.board_name);
         if title != self.title_sent {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

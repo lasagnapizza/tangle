@@ -76,10 +76,11 @@ Type=Application
 Name=tangle
 GenericName=Canvas browser
 Comment=Browse the web as a graph of pages on a canvas
-Exec=$lib/tangle
+Exec=$lib/tangle %U
 Icon=tangle
 Terminal=false
 Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupWMClass=tangle
 EOF
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$apps" 2>/dev/null || true

@@ -719,6 +719,33 @@ wrap_app! {
             command_line.append_switch(Some(&"noerrdialogs".into()));
             command_line.append_switch(Some(&"hide-crash-restore-bubble".into()));
         }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(TangleProcess::new())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    pub struct TangleProcess {}
+
+    impl BrowserProcessHandler {
+        fn on_already_running_app_relaunch(
+            &self,
+            command_line: Option<&mut CommandLine>,
+            current_directory: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            // tangle was started again while running: take its arguments here
+            // instead of letting Chromium open a window of its own.
+            let mut list = CefStringList::new();
+            if let Some(cl) = command_line {
+                cl.arguments(Some(&mut list));
+            }
+            let cwd = std::path::PathBuf::from(cef_str(current_directory));
+            let args: Vec<String> = list.into_iter().collect();
+            post_launch(&args, &cwd);
+            1
+        }
     }
 }
 
@@ -728,3 +755,48 @@ pub fn build_app() -> cef::App {
 
 /// Prefix of the console messages the scroll reporter sends.
 const SCROLL_TAG: &str = "\u{1}tangle-scroll ";
+
+/// What other launches of tangle asked for: addresses to open. An empty
+/// string means "just show the window".
+static INBOX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues a launch's arguments: files become file:// addresses, the rest is
+/// left for the address bar's rules.
+pub fn post_launch(args: &[String], cwd: &std::path::Path) {
+    let mut inbox = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut any = false;
+    for a in args.iter().filter(|a| !a.starts_with('-') && !a.trim().is_empty()) {
+        inbox.push(launch_arg_to_url(a, cwd));
+        any = true;
+    }
+    if !any {
+        inbox.push(String::new());
+    }
+}
+
+pub fn take_inbox() -> Vec<String> {
+    std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn launch_arg_to_url(arg: &str, cwd: &std::path::Path) -> String {
+    if arg.contains("://") || arg.starts_with("about:") || arg.starts_with("data:") {
+        return arg.to_string();
+    }
+    let path = cwd.join(arg);
+    match path.canonicalize() {
+        Ok(p) => file_url(&p),
+        Err(_) => arg.to_string(),
+    }
+}
+
+/// A file:// address for a path, with the characters URLs reserve escaped.
+pub fn file_url(path: &std::path::Path) -> String {
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

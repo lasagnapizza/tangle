@@ -123,10 +123,14 @@ impl Tangle {
                 eprintln!("tangle: request from {id}: {what}");
             }
             match r {
-                PageRequest::Branch(url) => self.branch(id, &url, None),
+                PageRequest::Branch(url) => {
+                    let child = self.branch(id, &url, None);
+                    self.after_branch(id, child);
+                }
                 PageRequest::Adopt(state) => {
                     let url = state.borrow().url.clone();
-                    self.branch(id, &url, Some(state));
+                    let child = self.branch(id, &url, Some(state));
+                    self.after_branch(id, child);
                 }
                 PageRequest::ContextMenu { link } => {
                     self.menu = Some(Menu { kind: MenuKind::Page { node: id, link }, pos: self.pointer });

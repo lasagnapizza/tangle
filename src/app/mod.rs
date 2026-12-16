@@ -355,6 +355,10 @@ enum Action {
     WelcomeBoard,
     /// Reading mode on or off: this page, or (None) the active one.
     Expand(Option<u64>),
+    /// Go to a card the way a link goes: the camera follows and the page takes the keyboard.
+    Follow(u64),
+    /// Bring a card the pointer just clicked into full view.
+    Reveal(u64),
     /// Files dropped on the canvas, at this world position.
     OpenFiles(Vec<PathBuf>, Pos2),
 }

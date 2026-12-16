@@ -341,8 +341,19 @@ impl Tangle {
         let is_page = |s: &Self, id: u64| s.node(id).is_some_and(|n| n.is_page());
 
         match hit {
+            // Too small to read: going in brings the camera closer first.
+            Some((id, Part::Content)) if is_page(self, id) && self.too_small_to_use(id) => {
+                self.clear_egui_focus();
+                self.select_only(id);
+                self.focus(Some(id));
+                self.frame(id);
+            }
             Some((id, Part::Content)) if is_page(self, id) => {
                 self.clear_egui_focus();
+                // Going into a page half off screen brings it into view once the click is done.
+                if self.focused != Some(id) {
+                    self.on_release = Some(Action::Reveal(id));
+                }
                 self.focus(Some(id));
                 if !self.is_selected(id) {
                     self.select_only(id);
@@ -505,7 +516,10 @@ impl Tangle {
             {
                 match self.node(id).map(|n| n.kind) {
                     Some(Kind::Note) => out.push(Action::EditNote(id)),
-                    Some(Kind::Page) => self.focus(Some(id)),
+                    Some(Kind::Page) => {
+                        self.focus(Some(id));
+                        self.reveal(id);
+                    }
                     None => {}
                 }
             }

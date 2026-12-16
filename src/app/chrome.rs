@@ -322,7 +322,7 @@ impl Tangle {
                             MenuKind::Page { node, link } => {
                                 let (node, link) = (*node, link.clone());
                                 if !link.is_empty() {
-                                    item(ui, "Open link as a branch", "Ctrl-click", Some(Action::Branch(node, link.clone())));
+                                    item(ui, "Open link as a new card", "Ctrl-click", Some(Action::Branch(node, link.clone())));
                                     if item(ui, "Open link here", "", None) {
                                         here = Some((node, link.clone()));
                                     }

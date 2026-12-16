@@ -154,6 +154,29 @@ impl Tangle {
         self.fly_to(pan, zoom);
     }
 
+    /// Slides the camera just far enough that `world` is on screen, without
+    /// zooming in. If it does not fit, the camera steps back until it does.
+    pub(super) fn bring_into_view(&mut self, world: Rect) {
+        let (pan, zoom) = self.camera_target();
+        if self.fit_zoom(world, 24.0) < zoom {
+            self.fly_to_rect(world, zoom);
+            return;
+        }
+        let view = self.view_of(pan, zoom).shrink(24.0 / zoom);
+        let shift = |lo: f32, hi: f32, vlo: f32, vhi: f32| {
+            if lo < vlo {
+                lo - vlo
+            } else if hi > vhi {
+                hi - vhi
+            } else {
+                0.0
+            }
+        };
+        let d = vec2(shift(world.min.x, world.max.x, view.min.x, view.max.x), shift(world.min.y, world.max.y, view.min.y, view.max.y));
+        if d.length() > 0.5 / zoom {
+            self.fly_to(pan - d * zoom, zoom);
+        }
+    }
 
     pub(super) fn fit_all(&mut self) {
         self.drop_expanded();

@@ -1,9 +1,13 @@
-//! Reading mode: a page fills the window, like a maximized tab.
+//! The camera goes where you go: reading mode, following links to new cards,
+//! and keeping cards opened in the background in view.
 
 use super::*;
+use super::graph::ellipsize;
 
 /// Room left around a page in reading mode, in points.
 const READING_MARGIN: f32 = 14.0;
+/// Below this zoom a page is too small to read: going into it brings the camera closer.
+const READABLE: f32 = 0.4;
 
 impl Tangle {
     // ---- reading mode ---------------------------------------------------
@@ -103,5 +107,86 @@ impl Tangle {
                 self.zoom = zoom;
             }
         }
+    }
+
+    // ---- following ------------------------------------------------------
+
+    /// Goes to a card the way a link does: the camera follows, the page takes
+    /// the keyboard, and reading mode carries over to it.
+    pub(super) fn follow(&mut self, id: u64) {
+        let Some(is_page) = self.node(id).map(|n| n.is_page()) else { return };
+        if self.expanded.is_some() && is_page {
+            self.expand(id);
+            return;
+        }
+        self.drop_expanded();
+        self.end_editing();
+        self.select_only(id);
+        self.focus(if is_page { Some(id) } else { None });
+        self.frame(id);
+    }
+
+    /// Centers a card at the zoom you were at, or closer when that is too far out to read.
+    pub(super) fn frame(&mut self, id: u64) {
+        let Some(rest) = self.node(id).map(|n| n.rest()) else { return };
+        let (_, zoom) = self.camera_target();
+        let fit = self.fit_zoom(rest, 48.0);
+        let mut z = zoom.min(fit);
+        if z < READABLE {
+            z = fit.min(1.0);
+        }
+        self.fly_to(self.canvas.size() / 2.0 - rest.center().to_vec2() * z, z);
+    }
+
+    /// A link was opened from `parent`. Middle-click opens it in the
+    /// background; anything else goes there.
+    pub(super) fn after_branch(&mut self, parent: u64, child: u64) {
+        let (t, _, button, _) = self.last_press;
+        if button == 1 && self.now - t < 3.0 {
+            self.nudge(parent, child);
+        } else {
+            self.follow(child);
+        }
+    }
+
+    /// A card opened in the background: stay put, but make sure it can be seen.
+    pub(super) fn nudge(&mut self, parent: u64, child: u64) {
+        let Some(p) = self.node(parent).map(|n| n.rest()) else { return };
+        let Some((c, url)) = self.node(child).map(|n| (n.rest(), n.url.clone())) else { return };
+        if self.expanded.is_none() {
+            let (pan, zoom) = self.camera_target();
+            if self.view_of(pan, zoom).contains_rect(c) {
+                return;
+            }
+            let both = p.union(c);
+            if self.fit_zoom(both, 24.0) >= zoom * 0.6 {
+                self.bring_into_view(both);
+                return;
+            }
+        }
+        // Too far to show without losing your place: say where it went instead.
+        let label = url.split("://").nth(1).unwrap_or(&url).to_string();
+        self.toasts.retain(|t| !t.text.starts_with("Opened "));
+        self.toast(format!("Opened {} beside this page", ellipsize(&label, 44)), Some(("Go", Action::Follow(child))));
+    }
+
+    /// A page the pointer just went into: bring all of it on screen, closer if
+    /// it is too small to read.
+    pub(super) fn reveal(&mut self, id: u64) {
+        if self.expanded == Some(id) {
+            return;
+        }
+        let Some(rest) = self.node(id).map(|n| n.rest()) else { return };
+        if self.camera_target().1 < READABLE {
+            self.frame(id);
+        } else {
+            self.bring_into_view(rest);
+        }
+    }
+
+    /// Too small to read: the click that goes into the page brings the camera
+    /// closer instead of landing on whatever is under it.
+    pub(super) fn too_small_to_use(&self, id: u64) -> bool {
+        self.expanded != Some(id) && self.focused != Some(id) && self.zoom < READABLE
     }
 }

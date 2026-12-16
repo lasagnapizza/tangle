@@ -76,7 +76,7 @@ impl Tangle {
         }
     }
 
-    pub(super) fn branch(&mut self, parent: u64, url: &str, page: Option<Shared>) {
+    pub(super) fn branch(&mut self, parent: u64, url: &str, page: Option<Shared>) -> u64 {
         let size = self.node(parent).filter(|p| p.is_page()).map(|p| p.size).unwrap_or(DEFAULT_SIZE);
         let pos = self.child_slot(parent, size);
         if let Some(page) = &page
@@ -87,6 +87,7 @@ impl Tangle {
         self.checkpoint();
         let id = self.add_page(pos, size, url, page);
         self.edges.push((parent, id));
+        id
     }
 
     /// Opens a page on its own, where asked or in the middle of the view, and flies to it.
@@ -903,8 +904,13 @@ impl Tangle {
                     self.dirty = true;
                     self.toast("Removed the link", Some(("Undo", Action::Undo)));
                 }
-                Action::Branch(parent, url) => self.branch(parent, &url, None),
+                Action::Branch(parent, url) => {
+                    let id = self.branch(parent, &url, None);
+                    self.follow(id);
+                }
                 Action::Expand(id) => self.toggle_expand(id),
+                Action::Follow(id) => self.follow(id),
+                Action::Reveal(id) => self.reveal(id),
                 Action::OpenUrl(text) => {
                     self.url_new_page = false;
                     self.open_root(&to_url(&text));

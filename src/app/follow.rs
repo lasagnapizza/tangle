@@ -1,5 +1,5 @@
 //! The camera goes where you go: reading mode, following links to new cards,
-//! and keeping cards opened in the background in view.
+//! going back across cards, and keeping cards opened in the background in view.
 
 use super::*;
 use super::graph::ellipsize;
@@ -188,5 +188,63 @@ impl Tangle {
     /// closer instead of landing on whatever is under it.
     pub(super) fn too_small_to_use(&self, id: u64) -> bool {
         self.expanded != Some(id) && self.focused != Some(id) && self.zoom < READABLE
+    }
+
+    // ---- across cards ---------------------------------------------------
+
+    /// The card a card was opened from.
+    pub(super) fn parent_of(&self, id: u64) -> Option<u64> {
+        self.edges.iter().find(|(_, b)| *b == id).map(|(a, _)| *a).filter(|a| self.node(*a).is_some())
+    }
+
+    /// The card most recently opened from a card.
+    pub(super) fn newest_child(&self, id: u64) -> Option<u64> {
+        self.edges.iter().filter(|(a, _)| *a == id).map(|(_, b)| *b).filter(|b| self.node(*b).is_some()).max()
+    }
+
+    /// Back: through the page's own history, then to the card it came from.
+    pub(super) fn go_back(&mut self, id: u64) {
+        let Some(n) = self.node(id) else { return };
+        if n.can_back {
+            if let Some(b) = n.browser() {
+                b.go_back();
+            }
+        } else if let Some(parent) = self.parent_of(id) {
+            self.follow(parent);
+        }
+    }
+
+    /// Forward: through the page's own history, then to the card opened from it last.
+    pub(super) fn go_forward(&mut self, id: u64) {
+        let Some(n) = self.node(id) else { return };
+        if n.can_forward {
+            if let Some(b) = n.browser() {
+                b.go_forward();
+            }
+        } else if let Some(child) = self.newest_child(id) {
+            self.follow(child);
+        }
+    }
+
+    /// Closes a card. If you were in it, you land on the card it came from.
+    pub(super) fn close_and_return(&mut self, id: u64) {
+        let inside = self.focused == Some(id) || self.expanded == Some(id);
+        let was_expanded = self.expanded == Some(id);
+        let parent = self.parent_of(id);
+        let before = self.before_expand;
+        self.close_nodes(&[id]);
+        if !inside {
+            return;
+        }
+        match parent {
+            Some(p) => self.follow(p),
+            None if was_expanded => {
+                self.drop_expanded();
+                if let Some((pan, zoom)) = before {
+                    self.fly_to(pan, zoom);
+                }
+            }
+            None => {}
+        }
     }
 }

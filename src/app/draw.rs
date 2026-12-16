@@ -340,8 +340,8 @@ impl Tangle {
         if let Some(buttons) = buttons {
             for (b, r) in buttons {
                 let enabled = match b {
-                    Btn::Back => node.can_back,
-                    Btn::Forward => node.can_forward,
+                    Btn::Back => node.can_back || self.parent_of(node.id).is_some(),
+                    Btn::Forward => node.can_forward || self.newest_child(node.id).is_some(),
                     Btn::Reload => node.page.is_some(),
                     Btn::Expand | Btn::Shrink | Btn::Close => true,
                 };

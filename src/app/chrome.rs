@@ -332,6 +332,7 @@ impl Tangle {
                                     ui.separator();
                                 }
                                 let (back, fwd) = self.node(node).map(|n| (n.can_back, n.can_forward)).unwrap_or_default();
+                                let (back, fwd) = (back || self.parent_of(node).is_some(), fwd || self.newest_child(node).is_some());
                                 ui.add_enabled_ui(back, |ui| item(ui, "Back", "Alt+Left", Some(Action::Back(node))));
                                 ui.add_enabled_ui(fwd, |ui| item(ui, "Forward", "Alt+Right", Some(Action::Forward(node))));
                                 item(ui, "Reload", "", Some(Action::Reload(node)));
@@ -625,6 +626,9 @@ impl Tangle {
                 cmd("Back to the board", "Ctrl+E", Action::Expand(Some(id)));
             } else {
                 cmd("Fill the window with this page", "Ctrl+E", Action::Expand(Some(id)));
+            }
+            if let Some(parent) = self.parent_of(id) {
+                cmd("Back to the card this page came from", "Alt+Left", Action::Follow(parent));
             }
             cmd("Find in page", "Ctrl+F", Action::Find);
             cmd("Copy page address", "", Action::CopyUrl(id));

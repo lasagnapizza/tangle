@@ -830,7 +830,7 @@ impl Tangle {
                 }
                 Action::CloseActive => {
                     if let Some(id) = self.active() {
-                        self.close_nodes(&[id]);
+                        self.close_and_return(id);
                     } else if !self.selected.is_empty() {
                         let ids = self.selected.clone();
                         self.close_nodes(&ids);
@@ -877,15 +877,13 @@ impl Tangle {
                         self.toast("Copied the address", None);
                     }
                 }
-                Action::Reload(id) | Action::Back(id) | Action::Forward(id) => {
+                Action::Reload(id) => {
                     if let Some(b) = self.node(id).and_then(|n| n.browser()) {
-                        match action {
-                            Action::Reload(_) => b.reload(),
-                            Action::Back(_) => b.go_back(),
-                            _ => b.go_forward(),
-                        }
+                        b.reload();
                     }
                 }
+                Action::Back(id) => self.go_back(id),
+                Action::Forward(id) => self.go_forward(id),
                 Action::EditNote(id) => self.start_editing(id),
                 Action::SetColor(id, c) => {
                     if self.node(id).is_some_and(|n| n.color != c) {
@@ -896,7 +894,7 @@ impl Tangle {
                         self.dirty = true;
                     }
                 }
-                Action::CloseNode(id) => self.close_nodes(&[id]),
+                Action::CloseNode(id) => self.close_and_return(id),
                 Action::RemoveEdge(a, b) => {
                     self.checkpoint();
                     self.edges.retain(|e| *e != (a, b));

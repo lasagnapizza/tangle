@@ -9,13 +9,23 @@ const READING_MARGIN: f32 = 14.0;
 /// Below this zoom a page is too small to read: going into it brings the camera closer.
 const READABLE: f32 = 0.4;
 
+/// A card's size in reading mode, given the room in the window: all of it, or
+/// for a frozen page, as much as its picture fills without stretching.
+fn reading_size(n: &Node, room: Vec2) -> Vec2 {
+    if !n.frozen {
+        return room;
+    }
+    let s = (room.x / n.size.x).min((room.y - HEADER) / n.size.y).max(0.1);
+    vec2(n.size.x * s, n.size.y * s + HEADER)
+}
+
 impl Tangle {
     // ---- reading mode ---------------------------------------------------
 
     /// A card's rect in reading mode: the window's size at 100%, centered where the card sits.
     fn big_rect(&self, n: &Node) -> Rect {
-        let size = (self.canvas.size() - Vec2::splat(READING_MARGIN * 2.0)).max(vec2(320.0, 240.0));
-        Rect::from_center_size(n.rest().center(), size)
+        let room = (self.canvas.size() - Vec2::splat(READING_MARGIN * 2.0)).max(vec2(320.0, 240.0));
+        Rect::from_center_size(n.rest().center(), reading_size(n, room))
     }
 
     /// The camera that shows a reading-mode rect filling the window.
@@ -92,7 +102,7 @@ impl Tangle {
         for n in &mut self.nodes {
             let target = if Some(n.id) == expanded { 1.0 } else { 0.0 };
             if n.grow > 0.0 || target > 0.0 {
-                n.big = Rect::from_center_size(n.rest().center(), size);
+                n.big = Rect::from_center_size(n.rest().center(), reading_size(n, size));
             }
             if n.grow < target {
                 n.grow = (n.grow + step).min(1.0);
@@ -254,5 +264,28 @@ impl Tangle {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_page_fills_the_room() {
+        let n = Node::new(1, Kind::Page, Pos2::ZERO, vec2(1024.0, 720.0));
+        assert_eq!(reading_size(&n, vec2(1600.0, 900.0)), vec2(1600.0, 900.0));
+    }
+
+    #[test]
+    fn a_frozen_page_grows_without_stretching() {
+        let mut n = Node::new(1, Kind::Page, Pos2::ZERO, vec2(1000.0, 500.0));
+        n.frozen = true;
+        // Wide room: the height decides.
+        let big = reading_size(&n, vec2(3000.0, 1000.0 + HEADER));
+        assert_eq!(big, vec2(2000.0, 1000.0 + HEADER));
+        // Tall room: the width decides.
+        let big = reading_size(&n, vec2(1500.0, 3000.0));
+        assert_eq!(big, vec2(1500.0, 750.0 + HEADER));
     }
 }

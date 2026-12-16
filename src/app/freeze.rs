@@ -30,14 +30,19 @@ impl Tangle {
         self.start_freeze(id);
     }
 
-    /// Freezes a page: at once, or once it has been drawn again sharp.
+    /// Freezes a page: at once, or once it has been drawn again sharp, at its size on the board.
     pub(super) fn start_freeze(&mut self, id: u64) {
+        // Filling the window, the page is laid out at the window's size: the
+        // picture is taken back on the board, at the card's size.
+        if self.expanded == Some(id) {
+            self.collapse();
+        }
         let Some(n) = self.node(id) else { return };
-        let (dsf, waking, host) = (n.dsf, n.waking, n.host());
+        let (dsf, waking, host, grown) = (n.dsf, n.waking, n.host(), n.grow > 0.0);
         let want = freeze_scale(dsf, self.ppp);
         match host {
             // Drawn small from far away, the frame would stay blurry: draw it again at full size first.
-            Some(host) if (dsf - want).abs() > 0.01 && !waking => {
+            Some(host) if ((dsf - want).abs() > 0.01 || grown) && !waking => {
                 let now = self.now;
                 if let Some(n) = self.node_mut(id) {
                     n.dsf = want;
@@ -114,7 +119,9 @@ impl Tangle {
                 let Some((since, want)) = n.freezing else { return false };
                 let width = n.size.x * want;
                 let sharp = n.last_image.as_ref().is_some_and(|img| (img.resolution()[0] as f32 - width).abs() <= 2.0);
-                sharp || n.page.is_none() || now - since > SHARP_WAIT
+                // Still shrinking back from reading mode: its frames are the wrong size.
+                let home = n.grow <= 0.0;
+                n.page.is_none() || (home && (sharp || now - since > SHARP_WAIT))
             })
             .map(|n| n.id)
             .collect();

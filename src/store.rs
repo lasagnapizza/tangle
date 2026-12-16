@@ -4,7 +4,7 @@
 //! ```text
 //! <data>/state.json            current board, sidebar and minimap
 //! <data>/boards/<id>.json      a board: camera, cards, links
-//! <data>/thumbs/<id>/<node>.png
+//! <data>/thumbs/<id>/<node>.png   (a frozen page's at full size)
 //! <data>/favicons/<host>.png
 //! <data>/profile/              Chromium's profile (cookies, logins)
 //! ```
@@ -54,6 +54,13 @@ pub struct SavedNode {
     /// Where a page was scrolled to, in CSS pixels.
     #[serde(default, skip_serializing_if = "is_origin")]
     pub scroll: [f32; 2],
+    /// A page kept as a picture: it shows its saved frame and never loads.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub frozen: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -229,8 +236,9 @@ fn thumb_path(board: u64, id: u64) -> PathBuf {
     data_dir().join("thumbs").join(board.to_string()).join(format!("{id}.png"))
 }
 
-/// Writes a downscaled PNG of a page's last frame.
-pub fn save_thumb(board: u64, id: u64, image: &egui::ColorImage) {
+/// Writes a PNG of a page's last frame: downscaled, or (`full`) as it is, for a
+/// frozen page whose picture is all there is of it.
+pub fn save_thumb(board: u64, id: u64, image: &egui::ColorImage, full: bool) {
     let path = thumb_path(board, id);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -242,7 +250,7 @@ pub fn save_thumb(board: u64, id: u64, image: &egui::ColorImage) {
     }
     let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) else { return };
     let max_w = 960u32;
-    let buf = if w as u32 > max_w {
+    let buf = if w as u32 > max_w && !full {
         let nh = (h as f32 * max_w as f32 / w as f32).round().max(1.0) as u32;
         image::imageops::resize(&buf, max_w, nh, image::imageops::FilterType::Triangle)
     } else {
@@ -309,4 +317,39 @@ pub fn download_path(name: &str) -> PathBuf {
         n += 1;
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(frozen: bool) -> SavedNode {
+        SavedNode {
+            id: 7,
+            kind: Kind::Page,
+            url: "https://example.com".into(),
+            title: String::new(),
+            text: String::new(),
+            color: 0,
+            pos: [0.0, 0.0],
+            size: [1024.0, 720.0],
+            scroll: [0.0, 0.0],
+            frozen,
+        }
+    }
+
+    #[test]
+    fn a_frozen_page_stays_frozen_when_saved() {
+        let text = serde_json::to_string(&page(true)).unwrap();
+        assert!(text.contains("\"frozen\":true"));
+        assert_eq!(serde_json::from_str::<SavedNode>(&text).unwrap(), page(true));
+    }
+
+    #[test]
+    fn boards_saved_before_freezing_still_load() {
+        let text = serde_json::to_string(&page(false)).unwrap();
+        assert!(!text.contains("frozen"));
+        let old = r#"{"id":7,"url":"https://example.com","title":"","pos":[0,0],"size":[1024,720]}"#;
+        assert_eq!(serde_json::from_str::<SavedNode>(old).unwrap(), page(false));
+    }
 }

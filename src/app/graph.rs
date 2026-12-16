@@ -182,6 +182,8 @@ impl Tangle {
 
     /// Gives a card the keyboard (a page), or takes it away from all (None).
     pub(super) fn focus(&mut self, id: Option<u64>) {
+        // A frozen page is a picture: it never takes the keyboard.
+        let id = id.filter(|id| !self.node(*id).is_some_and(|n| n.frozen));
         if self.editing.is_some() && self.editing != id {
             self.end_editing();
         }
@@ -233,7 +235,7 @@ impl Tangle {
     }
 
     /// Screen rects of a page's header buttons, or None when the header is too small for them.
-    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 5]> {
+    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 6]> {
         if !n.is_page() {
             return None;
         }
@@ -242,15 +244,16 @@ impl Tangle {
         if size < 16.0 {
             return None;
         }
-        let x0 = full.max.x - size * 5.0 - 12.0 * self.zoom * 0.4;
+        let x0 = full.max.x - size * 6.0 - 12.0 * self.zoom * 0.4;
         let at = |k: f32| Rect::from_min_size(pos2(x0 + size * k, full.min.y), vec2(size, size));
         let expand = if self.expanded == Some(n.id) { Btn::Shrink } else { Btn::Expand };
         Some([
             (Btn::Back, at(0.0)),
             (Btn::Forward, at(1.0)),
             (Btn::Reload, at(2.0)),
-            (expand, at(3.0)),
-            (Btn::Close, at(4.0)),
+            (Btn::Freeze, at(3.0)),
+            (expand, at(4.0)),
+            (Btn::Close, at(5.0)),
         ])
     }
 
@@ -259,7 +262,8 @@ impl Tangle {
         for n in self.nodes.iter().rev() {
             // A card in reading mode is not resized or linked from.
             let (grip, port) = self.handles(n);
-            if n.grow <= 0.0 && grip.contains(p) {
+            // A frozen page keeps its size: its picture would stretch.
+            if n.grow <= 0.0 && !n.frozen && grip.contains(p) {
                 return Some((n.id, Part::Grip));
             }
             if n.grow <= 0.0 && port.contains(p) {
@@ -281,7 +285,8 @@ impl Tangle {
                 return Some((n.id, if editing { Part::Content } else { Part::Header }));
             }
             if self.rect_w2s(n.content()).contains(p) {
-                return Some((n.id, Part::Content));
+                // A frozen page is a picture: it handles like a note.
+                return Some((n.id, if n.frozen { Part::Header } else { Part::Content }));
             }
             if let Some(buttons) = self.header_buttons(n)
                 && let Some((b, _)) = buttons.iter().find(|(_, r)| r.contains(p))
@@ -409,6 +414,7 @@ impl Tangle {
     }
 
     fn restore(&mut self, snap: Snapshot) {
+        let mut flips = Vec::new();
         let keep: Vec<u64> = snap.nodes.iter().map(|n| n.id).collect();
         let gone: Vec<u64> = self.nodes.iter().map(|n| n.id).filter(|id| !keep.contains(id)).collect();
         for id in gone {
@@ -420,6 +426,9 @@ impl Tangle {
                     n.pos = pos2(s.pos[0], s.pos[1]);
                     n.text = s.text.clone();
                     n.color = s.color;
+                    if n.frozen != s.frozen {
+                        flips.push((s.id, s.frozen));
+                    }
                     let size = vec2(s.size[0], s.size[1]);
                     if n.size != size {
                         n.size = size;
@@ -448,9 +457,18 @@ impl Tangle {
                         ));
                         n.last_image = Some(img);
                     }
+                    // Frozen without a picture there is nothing to show: let it load.
+                    n.frozen &= n.texture.is_some();
                     self.next_id = self.next_id.max(s.id + 1);
                     self.nodes.push(n);
                 }
+            }
+        }
+        for (id, frozen) in flips {
+            if frozen {
+                self.start_freeze(id);
+            } else {
+                self.thaw(id);
             }
         }
         self.edges = snap.edges;
@@ -521,7 +539,7 @@ impl Tangle {
                 if n.thumb_dirty
                     && let Some(img) = &n.last_image
                 {
-                    store::save_thumb(self.board, n.id, img);
+                    store::save_thumb(self.board, n.id, img, n.frozen);
                     n.thumb_dirty = false;
                 }
             }
@@ -552,6 +570,7 @@ impl Tangle {
                 ));
                 node.last_image = Some(img);
             }
+            node.frozen &= node.texture.is_some();
             self.next_id = self.next_id.max(s.id + 1);
             let site = node.site();
             self.nodes.push(node);
@@ -573,7 +592,7 @@ impl Tangle {
     fn unload_board(&mut self) {
         self.end_editing();
         for n in &mut self.nodes {
-            n.thumb_dirty |= n.last_image.is_some();
+            n.thumb_dirty |= n.last_image.is_some() && !n.frozen;
         }
         self.save(true);
         for n in &self.nodes {
@@ -838,7 +857,7 @@ impl Tangle {
                     }
                 }
                 Action::Find => {
-                    if let Some(id) = self.active_page() {
+                    if let Some(id) = self.active_page().filter(|id| self.node(*id).is_some_and(|n| !n.frozen)) {
                         let text = self.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
                         self.find = Some(FindBar { node: id, sent: String::new(), text, focus: true });
                     }
@@ -935,6 +954,7 @@ impl Tangle {
                     self.load_board(id);
                 }
                 Action::OpenFiles(paths, at) => self.open_files(&paths, at),
+                Action::Freeze(id, on) => self.set_frozen(id, on),
             }
         }
     }
@@ -965,6 +985,7 @@ pub(super) fn write_welcome_board(id: u64) {
         pos,
         size: [400.0, h],
         scroll: [0.0, 0.0],
+        frozen: false,
     };
     let board = SavedBoard {
         name: "Welcome".into(),
@@ -990,6 +1011,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 pos: [560.0, -40.0],
                 size: [1024.0, 720.0],
                 scroll: [0.0, 0.0],
+                frozen: false,
             },
             note(
                 3,

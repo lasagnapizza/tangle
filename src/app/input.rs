@@ -86,11 +86,13 @@ impl Tangle {
             Drag::Button(id, b) => {
                 // A click counts only if released on the same button.
                 if self.hit(pos) == Some((id, Part::Button(b))) {
+                    let frozen = self.node(id).is_some_and(|n| n.frozen || n.freezing.is_some());
                     self.actions.push(match b {
                         Btn::Close => Action::CloseNode(id),
                         Btn::Back => Action::Back(id),
                         Btn::Forward => Action::Forward(id),
                         Btn::Reload => Action::Reload(id),
+                        Btn::Freeze => Action::Freeze(id, !frozen),
                         Btn::Expand | Btn::Shrink => Action::Expand(Some(id)),
                     });
                 }

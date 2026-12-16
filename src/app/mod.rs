@@ -10,6 +10,7 @@ mod camera;
 mod chrome;
 mod draw;
 mod follow;
+mod freeze;
 mod graph;
 mod input;
 mod layout;
@@ -72,6 +73,8 @@ const TEXT: Color32 = Color32::from_rgb(222, 226, 233);
 const DIM: Color32 = Color32::from_rgb(128, 136, 150);
 const ACCENT: Color32 = Color32::from_rgb(122, 162, 247);
 const EDGE: Color32 = Color32::from_rgb(104, 114, 134);
+/// Frozen pages: their border and snowflake.
+const ICE: Color32 = Color32::from_rgb(150, 212, 240);
 
 const NOTE_COLORS: [(&str, Color32); 6] = [
     ("Yellow", Color32::from_rgb(232, 197, 92)),
@@ -125,6 +128,10 @@ struct Node {
     grow: f32,
     /// The card's rect in reading mode (world), kept while it grows and shrinks.
     big: Rect,
+    /// Kept as a picture: no browser, no input, never reloads.
+    frozen: bool,
+    /// Asked to freeze and waiting for a sharp frame: (since when, at what scale).
+    freezing: Option<(f64, f32)>,
 }
 
 impl Node {
@@ -157,6 +164,8 @@ impl Node {
             status: String::new(),
             grow: 0.0,
             big: Rect::NOTHING,
+            frozen: false,
+            freezing: None,
         }
     }
 
@@ -167,6 +176,7 @@ impl Node {
         n.text = s.text.clone();
         n.color = s.color;
         n.scroll = (s.scroll[0], s.scroll[1]);
+        n.frozen = s.frozen && s.kind == Kind::Page;
         n
     }
 
@@ -181,6 +191,7 @@ impl Node {
             pos: [self.pos.x, self.pos.y],
             size: [self.size.x, self.size.y],
             scroll: [self.scroll.0, self.scroll.1],
+            frozen: self.frozen,
         }
     }
 
@@ -275,6 +286,7 @@ enum Btn {
     Back,
     Forward,
     Reload,
+    Freeze,
     Expand,
     Shrink,
     Close,
@@ -361,6 +373,8 @@ enum Action {
     Reveal(u64),
     /// Files dropped on the canvas, at this world position.
     OpenFiles(Vec<PathBuf>, Pos2),
+    /// Keep a page as a picture (true), or let it load again (false).
+    Freeze(u64, bool),
 }
 
 /// The cards and links of a board, for undo.
@@ -933,7 +947,8 @@ impl eframe::App for Tangle {
     fn on_exit(&mut self) {
         self.end_editing();
         for n in &mut self.nodes {
-            n.thumb_dirty |= n.last_image.is_some();
+            // A frozen page's picture was saved when it froze, and has not changed since.
+            n.thumb_dirty |= n.last_image.is_some() && !n.frozen;
         }
         self.save(true);
         self.save_state();

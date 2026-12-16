@@ -162,7 +162,7 @@ impl Tangle {
             }
         }
         self.sync_downloading();
-        let _ = now;
+        self.check_freezing(now);
     }
 
     /// Whether a page has yet to show anything: its link went straight to a file.
@@ -254,7 +254,8 @@ impl Tangle {
                 if resized {
                     host.was_resized();
                 }
-                if visible && settled && (node.dsf - dsf).abs() > 0.01 {
+                // A page being frozen is drawn at its own scale until it is done.
+                if visible && settled && node.freezing.is_none() && (node.dsf - dsf).abs() > 0.01 {
                     node.dsf = dsf;
                     if let Some(page) = &node.page
                         && let Ok(mut s) = page.try_borrow_mut()
@@ -264,7 +265,7 @@ impl Tangle {
                     host.notify_screen_info_changed();
                     host.was_resized();
                 }
-            } else if node.is_page() && node.page.is_none() && visible && screen.width() >= MIN_LIVE_WIDTH {
+            } else if node.is_page() && node.page.is_none() && !node.frozen && visible && screen.width() >= MIN_LIVE_WIDTH {
                 // Biggest on screen first.
                 waiting.push((screen.area(), node.id));
             }

@@ -139,15 +139,20 @@ impl Tangle {
         painter.circle_filled(pts[0], (3.5 * self.zoom).clamp(2.0, 4.0), color);
     }
 
-    fn draw_button(&self, painter: &egui::Painter, b: Btn, rect: Rect, enabled: bool, hovered: bool) {
-        let c = if !enabled {
+    /// `on` marks a button whose state is on: the snowflake of a frozen page.
+    fn draw_button(&self, painter: &egui::Painter, b: Btn, rect: Rect, enabled: bool, hovered: bool, on: bool) {
+        let c = if on {
+            ICE
+        } else if !enabled {
             Color32::from_rgb(70, 76, 88)
         } else if hovered {
             TEXT
         } else {
             DIM
         };
-        if hovered && enabled {
+        if on {
+            painter.rect_filled(rect.shrink(2.0), 5.0, ICE.gamma_multiply(if hovered { 0.3 } else { 0.18 }));
+        } else if hovered && enabled {
             painter.rect_filled(rect.shrink(2.0), 5.0, Color32::from_rgb(42, 46, 56));
         }
         let r = rect.shrink(rect.height() * 0.32);
@@ -182,6 +187,7 @@ impl Tangle {
                 painter.line_segment([r.left_top(), r.right_bottom()], s);
                 painter.line_segment([r.right_top(), r.left_bottom()], s);
             }
+            Btn::Freeze => snowflake(painter, r.center(), r.width() * 0.62, Stroke::new(1.4, c)),
             // Four corners pointing out (fill the window) or in (back to the board).
             Btn::Expand | Btn::Shrink => {
                 let k = r.width() * 0.36;
@@ -227,6 +233,8 @@ impl Tangle {
             Stroke::new(2.0, ACCENT)
         } else if pointed {
             Stroke::new(2.0, Color32::from_rgb(160, 190, 255))
+        } else if node.frozen {
+            Stroke::new(1.5, ICE.gamma_multiply(0.75))
         } else if node.is_page() {
             Stroke::new(1.0, CARD_EDGE)
         } else {
@@ -242,7 +250,7 @@ impl Tangle {
         if node.grow > 0.0 {
             return;
         }
-        if (selected && self.selected.len() == 1) || hover_part == Some(Part::Grip) || resizing {
+        if !node.frozen && ((selected && self.selected.len() == 1) || hover_part == Some(Part::Grip) || resizing) {
             let c = content.max - vec2(3.0, 3.0);
             let color = if hover_part == Some(Part::Grip) || resizing { ACCENT } else { DIM };
             for k in [6.0, 11.0] {
@@ -268,7 +276,8 @@ impl Tangle {
         if let Some(tex) = &node.texture {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             painter.add(egui::epaint::RectShape::filled(content, content_radius, Color32::WHITE).with_texture(tex.id(), uv));
-            if node.page.is_none() || node.waking {
+            // A sleeping page shows its last frame dimmed; a frozen one is meant to look that way.
+            if (node.page.is_none() || node.waking) && !node.frozen {
                 painter.rect_filled(content, content_radius, Color32::from_black_alpha(26));
             }
         } else {
@@ -294,12 +303,16 @@ impl Tangle {
         let font = 13.0 * self.zoom;
         let pad = 12.0 * self.zoom;
         let buttons = self.header_buttons(node);
-        let buttons_w = if buttons.is_some() { header.height() * 5.0 } else { 0.0 };
+        let buttons_w = if buttons.is_some() { header.height() * 6.0 } else { 0.0 };
         let favicon = self.favicons.get(&node.site()).and_then(|t| t.as_ref());
         if font < 9.0 {
             // Too small to read in the header: label the card from above instead.
             let x0 = full.min.x + 2.0;
             let mut x = x0;
+            if node.frozen {
+                snowflake(painter, pos2(x + 7.0, full.min.y - 12.0), 6.5, Stroke::new(1.4, ICE));
+                x += 19.0;
+            }
             if let Some(f) = favicon {
                 let r = Rect::from_min_size(pos2(x, full.min.y - 19.0), vec2(14.0, 14.0));
                 painter.image(f.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -343,9 +356,11 @@ impl Tangle {
                     Btn::Back => node.can_back || self.parent_of(node.id).is_some(),
                     Btn::Forward => node.can_forward || self.newest_child(node.id).is_some(),
                     Btn::Reload => node.page.is_some(),
+                    Btn::Freeze => node.frozen || node.texture.is_some(),
                     Btn::Expand | Btn::Shrink | Btn::Close => true,
                 };
-                self.draw_button(painter, b, r, enabled, hover_part == Some(Part::Button(b)));
+                let on = b == Btn::Freeze && (node.frozen || node.freezing.is_some());
+                self.draw_button(painter, b, r, enabled, hover_part == Some(Part::Button(b)), on);
             }
         }
         if node.loading && node.page.is_some() {
@@ -550,4 +565,17 @@ pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob
 pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// Six arms, each with a small V near its tip: the mark of a frozen page.
+pub(super) fn snowflake(painter: &egui::Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    for k in 0..6 {
+        let a = std::f32::consts::FRAC_PI_3 * k as f32 - std::f32::consts::FRAC_PI_2;
+        let dir = |a: f32| vec2(a.cos(), a.sin());
+        painter.line_segment([center, center + dir(a) * radius], stroke);
+        let fork = center + dir(a) * radius * 0.55;
+        for side in [-0.8f32, 0.8] {
+            painter.line_segment([fork, fork + dir(a + side) * radius * 0.35], stroke);
+        }
+    }
 }

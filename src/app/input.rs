@@ -283,13 +283,18 @@ impl Tangle {
             }
             return;
         }
-        let (cef_button, flag, code) = match button {
-            egui::PointerButton::Primary => (MouseButtonType::LEFT, keys::LEFT_BUTTON, 0u8),
-            egui::PointerButton::Middle => (MouseButtonType::MIDDLE, keys::MIDDLE_BUTTON, 1),
-            egui::PointerButton::Secondary => (MouseButtonType::RIGHT, keys::RIGHT_BUTTON, 2),
+        // A middle-click reaches pages as Ctrl-click (Cmd-click on macOS): on a link
+        // it opens a card all the same, and it keeps clear of Chromium's own
+        // middle button, whose selection paste on Linux can hang the page.
+        // `code` still says middle, so the new card opens in the background.
+        let open_mod = if cfg!(target_os = "macos") { keys::COMMAND } else { keys::CONTROL };
+        let (cef_button, flag, code, extra) = match button {
+            egui::PointerButton::Primary => (MouseButtonType::LEFT, keys::LEFT_BUTTON, 0u8, 0),
+            egui::PointerButton::Middle => (MouseButtonType::LEFT, keys::LEFT_BUTTON, 1, open_mod),
+            egui::PointerButton::Secondary => (MouseButtonType::RIGHT, keys::RIGHT_BUTTON, 2, 0),
             _ => return,
         };
-        let mods = keys::flags(&modifiers);
+        let mods = keys::flags(&modifiers) | extra;
 
         if !pressed {
             if let Some(a) = self.on_release.take() {

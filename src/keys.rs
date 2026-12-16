@@ -6,7 +6,6 @@ pub const SHIFT: u32 = 1 << 1;
 pub const CONTROL: u32 = 1 << 2;
 pub const ALT: u32 = 1 << 3;
 pub const LEFT_BUTTON: u32 = 1 << 4;
-pub const MIDDLE_BUTTON: u32 = 1 << 5;
 pub const RIGHT_BUTTON: u32 = 1 << 6;
 pub const COMMAND: u32 = 1 << 7;
 

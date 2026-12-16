@@ -239,7 +239,7 @@ impl Tangle {
         }
         for (depth, id) in self.outline() {
             let Some(n) = self.node(id) else { continue };
-            let (label, is_page, color, site) = (n.label(), n.is_page(), n.note_color(), n.site());
+            let (label, is_page, color, site, frozen) = (n.label(), n.is_page(), n.note_color(), n.site(), n.frozen);
             let favicon = self.favicons.get(&site).and_then(|t| t.as_ref()).map(|t| t.id());
             let lit = self.is_selected(id) || self.focused == Some(id);
             let resp = list_row(ui, lit, depth as f32 * 14.0, |p, r, _| {
@@ -257,7 +257,7 @@ impl Tangle {
                 } else {
                     p.rect_filled(icon.shrink(2.0), 2.5, color);
                 }
-            }, &label, "");
+            }, &label, if frozen { "frozen" } else { "" });
             if resp.hovered() {
                 self.outline_hover = Some(id);
             }
@@ -338,6 +338,7 @@ impl Tangle {
                                 item(ui, "Reload", "", Some(Action::Reload(node)));
                                 let fill = if self.expanded == Some(node) { "Back to the board" } else { "Fill the window" };
                                 item(ui, fill, "Ctrl+E", Some(Action::Expand(Some(node))));
+                                item(ui, "Freeze page", "", Some(Action::Freeze(node, true)));
                                 ui.separator();
                                 item(ui, "Find in page", "Ctrl+F", Some(Action::Find));
                                 text_size_row(ui, node, self.node(node).map(|n| self.text_size(&n.site())).unwrap_or(100), &mut sized);
@@ -354,8 +355,15 @@ impl Tangle {
                                 if many {
                                     item(ui, "Arrange as tree", "", Some(Action::Tidy));
                                     item(ui, &format!("Close {} cards", self.selected.len()), "Delete", Some(Action::DeleteSelection));
+                                } else if node.is_some_and(|n| n.frozen) {
+                                    item(ui, "Unfreeze page", "", Some(Action::Freeze(id, false)));
+                                    item(ui, "Copy page address", "", Some(Action::CopyUrl(id)));
+                                    item(ui, "Open in default browser", "", Some(Action::OpenExternal(id)));
+                                    ui.separator();
+                                    item(ui, "Close page", "Delete", Some(Action::CloseNode(id)));
                                 } else if is_page {
                                     item(ui, "Reload", "", Some(Action::Reload(id)));
+                                    item(ui, "Freeze page", "", Some(Action::Freeze(id, true)));
                                     text_size_row(ui, id, node.map(|n| self.text_size(&n.site())).unwrap_or(100), &mut sized);
                                     item(ui, "Copy page address", "", Some(Action::CopyUrl(id)));
                                     item(ui, "Open in default browser", "", Some(Action::OpenExternal(id)));
@@ -622,6 +630,7 @@ impl Tangle {
         cmd("Fit the board", "Ctrl+0", Action::Fit);
         cmd("Zoom to 100%", "Ctrl+1", Action::ZoomActual);
         if let Some(id) = active_page {
+            let frozen = self.node(id).is_some_and(|n| n.frozen);
             if self.expanded == Some(id) {
                 cmd("Back to the board", "Ctrl+E", Action::Expand(Some(id)));
             } else {
@@ -630,13 +639,18 @@ impl Tangle {
             if let Some(parent) = self.parent_of(id) {
                 cmd("Back to the card this page came from", "Alt+Left", Action::Follow(parent));
             }
-            cmd("Find in page", "Ctrl+F", Action::Find);
             cmd("Copy page address", "", Action::CopyUrl(id));
             cmd("Open page in default browser", "", Action::OpenExternal(id));
-            cmd("Reload page", "", Action::Reload(id));
-            cmd("Larger text", "", Action::TextSize(id, 1));
-            cmd("Smaller text", "", Action::TextSize(id, -1));
-            cmd("Reset text size", "", Action::TextSize(id, 0));
+            if frozen {
+                cmd("Unfreeze page", "", Action::Freeze(id, false));
+            } else {
+                cmd("Freeze page", "", Action::Freeze(id, true));
+                cmd("Find in page", "Ctrl+F", Action::Find);
+                cmd("Reload page", "", Action::Reload(id));
+                cmd("Larger text", "", Action::TextSize(id, 1));
+                cmd("Smaller text", "", Action::TextSize(id, -1));
+                cmd("Reset text size", "", Action::TextSize(id, 0));
+            }
         }
         cmd(
             if self.branch_all { "Turn off: Branch every link" } else { "Turn on: Branch every link" },

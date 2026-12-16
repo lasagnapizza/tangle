@@ -58,6 +58,7 @@ given there.
 | Open a link beside, for later | Middle-click it. The camera moves only as far as needed to show the new card, or a toast offers to go there. |
 | Read a page in the whole window | Double-click its title, press Ctrl+E, or use the corners button in its header. The page lays itself out at the window's size; links you follow stay in this mode, like switching tabs. Esc, Ctrl+E or a click on the margin goes back to the board. Ctrl+= and Ctrl+- change the text size there. |
 | Branch every link | Toolbar toggle "Branch every link" |
+| Freeze a page | The snowflake in its header, or right-click it, "Freeze page". It becomes a picture of what it shows: it never reloads, scrolls or follows a click, so a tree you built stays as it is, across restarts too. Drag it from anywhere to move it; double-click it to see it big. The snowflake again, or "Unfreeze page", loads it where it was. |
 | Navigate the active page | Ctrl+L, type, Enter. Back and forward: Alt+Left/Right, mouse back/forward buttons, or the arrows in its header. At the start of a page's own history, Back goes to the card it came from; at the end, Forward goes to the card opened from it last. |
 | Find in the page | Ctrl+F. Enter and Shift+Enter step through matches. |
 | Change a site's text size | Right-click a page: "Text size", or Ctrl+K "Larger text" / "Smaller text" |
@@ -67,7 +68,7 @@ given there.
 | Edit a note | Double-click it, or select it and press Enter |
 | Select | Click a card. Shift-click adds to the selection. Shift-drag on empty canvas draws a box. Ctrl+A selects all. |
 | Move | Drag a card's header (a note can be dragged anywhere). The whole selection moves together. |
-| Resize | Drag the grip at a card's bottom-right corner |
+| Resize | Drag the grip at a card's bottom-right corner (not on a frozen page) |
 | Link two cards by hand | Drag from the dot on a card's right edge onto another card |
 | Delete | Delete or Backspace removes the selected cards or link. Pages also close with the × in their header or Ctrl+W; closing the page you are in takes you to the card it came from. |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Closed pages come back with their last frame. |
@@ -181,7 +182,10 @@ Not done or not checked:
   `keyCode` are set.
 - Stock CEF has no Widevine, so DRM video (Netflix, Spotify) will not play.
 - Sleeping pages reload from their URL and lose form state. Scroll position is
-  kept for the page itself, not for scrolling boxes inside it.
+  kept for the page itself, not for scrolling boxes inside it. Unfreezing a
+  page is the same: it loads again from its address.
+- A frozen page is kept as one picture of its window, not the whole page, and
+  a page frozen while asleep keeps its smaller saved picture.
 - A second launch from a terminal prints some Chromium noise before it exits.
 - Touchpad scrolling is passed on as exact pixels but was only checked with
   synthetic events, not a real touchpad. There is no glide after the fingers

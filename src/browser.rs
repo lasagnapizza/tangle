@@ -559,6 +559,31 @@ wrap_load_handler! {
     }
 }
 
+/// Whether "branch every link" turns a navigation into a new card instead of
+/// loading it here: a link clicked in the main frame of a page that is showing
+/// something. A page's first load is the page itself, such as a window a form
+/// or a script opened, which is already a card of its own.
+fn branches_away(branch_all: bool, shown: bool, gesture: bool, redirect: bool, main: bool, link: bool) -> bool {
+    branch_all && shown && gesture && !redirect && main && link
+}
+
+#[cfg(test)]
+mod tests {
+    use super::branches_away;
+
+    #[test]
+    fn a_link_clicked_in_a_page_becomes_a_card() {
+        assert!(branches_away(true, true, true, false, true, true));
+        assert!(!branches_away(false, true, true, false, true, true));
+    }
+
+    #[test]
+    fn a_new_window_loads_its_own_first_page() {
+        // A window opened by a form or a script is already its own card.
+        assert!(!branches_away(true, false, true, false, true, true));
+    }
+}
+
 wrap_request_handler! {
     pub struct PageRequestHandler {
         h: PageHandler,
@@ -573,15 +598,12 @@ wrap_request_handler! {
             user_gesture: ::std::os::raw::c_int,
             is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            let branch_all = self.h.with(|s| s.branch_all).unwrap_or(false);
-            if !branch_all || user_gesture == 0 || is_redirect == 1 {
-                return 0;
-            }
+            let (branch_all, shown) = self.h.with(|s| (s.branch_all, s.committed)).unwrap_or((false, false));
             let main = frame.map(|f| f.is_main() == 1).unwrap_or(false);
             let Some(request) = request else { return 0 };
             // The low byte of the transition type is its source; 0 is a link click.
             let is_link = request.transition_type().get_raw() & 0xFF == 0;
-            if !main || !is_link {
+            if !branches_away(branch_all, shown, user_gesture == 1, is_redirect == 1, main, is_link) {
                 return 0;
             }
             let url = CefString::from(&request.url()).to_string();

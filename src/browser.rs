@@ -56,6 +56,11 @@ pub struct PageState {
     pub scroll: Option<(f32, f32)>,
     /// Scroll to put the page back to once it has loaded (a page waking up).
     pub restore_scroll: Option<(f32, f32)>,
+    /// A document has been shown. A page whose first navigation turns into a
+    /// download never gets one.
+    pub committed: bool,
+    /// Downloads started here and not yet finished, failed or cancelled.
+    pub downloads_running: u32,
     downloads_done: std::collections::HashSet<u32>,
 }
 
@@ -88,6 +93,8 @@ impl PageState {
             escape: false,
             scroll: None,
             restore_scroll: None,
+            committed: false,
+            downloads_running: 0,
             downloads_done: Default::default(),
         }
     }
@@ -501,6 +508,7 @@ wrap_load_handler! {
             // A new document starts at the top, unless we are about to put it back.
             if frame.is_some_and(|f| f.is_main() == 1) {
                 self.h.with(|s| {
+                    s.committed = true;
                     if s.restore_scroll.is_none() {
                         s.scroll = Some((0.0, 0.0));
                     }
@@ -675,7 +683,10 @@ wrap_download_handler! {
             if let Some(cb) = callback {
                 cb.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0);
             }
-            self.h.with(|s| s.requests.push(PageRequest::Download { path, done: false }));
+            self.h.with(|s| {
+                s.downloads_running += 1;
+                s.requests.push(PageRequest::Download { path, done: false });
+            });
             1
         }
 
@@ -686,14 +697,18 @@ wrap_download_handler! {
             _callback: Option<&mut DownloadItemCallback>,
         ) {
             let Some(item) = download_item else { return };
-            if item.is_complete() != 1 {
+            let complete = item.is_complete() == 1;
+            if !complete && item.is_canceled() != 1 && item.is_interrupted() != 1 {
                 return;
             }
             let id = item.id();
             let path = std::path::PathBuf::from(CefString::from(&item.full_path()).to_string());
             self.h.with(|s| {
                 if s.downloads_done.insert(id) {
-                    s.requests.push(PageRequest::Download { path, done: true });
+                    s.downloads_running = s.downloads_running.saturating_sub(1);
+                    if complete {
+                        s.requests.push(PageRequest::Download { path, done: true });
+                    }
                 }
             });
         }

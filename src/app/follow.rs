@@ -230,11 +230,17 @@ impl Tangle {
 
     /// Closes a card. If you were in it, you land on the card it came from.
     pub(super) fn close_and_return(&mut self, id: u64) {
+        self.remove_and_return(id, |t| t.close_nodes(&[id]));
+    }
+
+    /// Takes a card off the board with `remove`. If you were in it, you land
+    /// on the card it came from.
+    pub(super) fn remove_and_return(&mut self, id: u64, remove: impl FnOnce(&mut Self)) {
         let inside = self.focused == Some(id) || self.expanded == Some(id);
         let was_expanded = self.expanded == Some(id);
         let parent = self.parent_of(id);
         let before = self.before_expand;
-        self.close_nodes(&[id]);
+        remove(self);
         if !inside {
             return;
         }

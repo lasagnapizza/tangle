@@ -467,6 +467,9 @@ pub struct Tangle {
     settings_open: bool,
     /// Files are being dragged over the window.
     files_hovering: bool,
+    /// Pages that left the board because their link was a file: they stay
+    /// open until the download ends, since closing them would cancel it.
+    downloading: Vec<Shared>,
     /// The page in reading mode, filling the window.
     expanded: Option<u64>,
     /// The camera from before reading mode, to go back to.
@@ -549,6 +552,7 @@ impl Tangle {
             text_sizes: state.text_sizes.clone(),
             settings_open: false,
             files_hovering: false,
+            downloading: Vec::new(),
             expanded: None,
             before_expand: None,
             hint_since: 0.0,

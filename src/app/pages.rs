@@ -149,6 +149,9 @@ impl Tangle {
                     self.menu = Some(Menu { kind: MenuKind::Page { node: id, link }, pos: self.pointer });
                 }
                 PageRequest::Download { path, done } => {
+                    if !done && self.never_shown(id) {
+                        self.leave_for_download(id);
+                    }
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     if done {
                         self.toast(format!("Downloaded {name}"), Some(("Show", Action::ShowFile(path))));
@@ -158,7 +161,55 @@ impl Tangle {
                 }
             }
         }
+        self.sync_downloading();
         let _ = now;
+    }
+
+    /// Whether a page has yet to show anything: its link went straight to a file.
+    fn never_shown(&self, id: u64) -> bool {
+        self.node(id)
+            .and_then(|n| n.page.as_ref())
+            .is_some_and(|p| p.try_borrow().is_ok_and(|s| !s.committed))
+    }
+
+    /// A card whose link turned out to be a file leaves the board, as such a
+    /// tab closes in Chrome. Its browser stays open until the download ends.
+    fn leave_for_download(&mut self, id: u64) {
+        self.remove_and_return(id, |t| {
+            if let Some(page) = t.node_mut(id).and_then(|n| n.page.take()) {
+                t.downloading.push(page);
+            }
+            t.remove_node(id);
+            t.dirty = true;
+        });
+    }
+
+    /// Passes on news from pages that left the board for a download, and
+    /// closes each once its downloads have ended.
+    fn sync_downloading(&mut self) {
+        let mut finished = Vec::new();
+        self.downloading.retain(|page| {
+            let Ok(mut s) = page.try_borrow_mut() else { return true };
+            for r in s.requests.drain(..) {
+                if let PageRequest::Download { path, done: true } = r {
+                    finished.push(path);
+                }
+            }
+            if s.downloads_running > 0 {
+                return true;
+            }
+            if let Some(host) = s.browser.as_ref().and_then(|b| b.host()) {
+                host.close_browser(1);
+            }
+            if crate::app::debug() {
+                eprintln!("tangle: closed a page whose downloads ended");
+            }
+            false
+        });
+        for path in finished {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            self.toast(format!("Downloaded {name}"), Some(("Show", Action::ShowFile(path))));
+        }
     }
 
     /// Decides which pages stay live, which sleep, and at what resolution they render.

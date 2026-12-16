@@ -193,6 +193,7 @@ impl Tangle {
         }
         self.focused = id;
         if let Some(id) = id {
+            self.hint_since = self.now;
             self.raise(id);
             if let Some(host) = self.node(id).and_then(|n| n.host()) {
                 host.set_focus(1);
@@ -977,7 +978,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 [0.0, 0.0],
                 330.0,
                 0,
-                "# Welcome to tangle\n\nEvery page is a card on this canvas. Ctrl-click a link (or middle-click it) and it opens as a new card, linked to the page it came from.\n\nYour trail stays on the board, so you can pick it up later.",
+                "# Welcome to tangle\n\nEvery page is a card on this canvas. Ctrl-click a link and it opens as a new card, linked to the page it came from, and the view follows you there. Middle-click opens it beside, for later.\n\nYour trail stays on the board, so you can pick it up later.",
             ),
             SavedNode {
                 id: 2,
@@ -995,7 +996,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 [0.0, 390.0],
                 290.0,
                 2,
-                "# Getting around\n\n- Drag empty space or scroll to pan\n- Ctrl+scroll or pinch to zoom\n- Double-click a card's title to fly to it\n- Ctrl+0 shows the whole board",
+                "# Getting around\n\n- Drag empty space or scroll to pan\n- Ctrl+scroll or pinch to zoom\n- Double-click a page's title (or Ctrl+E) to fill the window with it\n- Esc steps back out, Alt+Left goes back to the card a page came from\n- Ctrl+0 shows the whole board",
             ),
             note(
                 4,

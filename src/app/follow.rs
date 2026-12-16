@@ -40,6 +40,7 @@ impl Tangle {
         self.end_editing();
         self.select_only(id);
         self.focus(Some(id));
+        self.hint_since = self.now;
         let (pan, zoom) = self.reading_camera(big);
         self.fly_to(pan, zoom);
     }
@@ -49,6 +50,7 @@ impl Tangle {
     pub(super) fn collapse(&mut self) {
         let Some(id) = self.expanded.take() else { return };
         let before = self.before_expand.take();
+        self.hint_since = self.now;
         let Some(rest) = self.node(id).map(|n| n.rest()) else { return };
         let (pan, zoom) = match before {
             Some((pan, zoom)) if self.view_of(pan, zoom).contains(rest.center()) => (pan, zoom),

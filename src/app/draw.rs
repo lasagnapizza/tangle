@@ -478,21 +478,29 @@ impl Tangle {
 
     fn hint(&self, painter: &egui::Painter) {
         let page_focused = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
+        // Page hints show for a few seconds after you go in, then get out of the way of the page.
+        let age = self.now - self.hint_since;
+        let fade = if page_focused { (1.0 - ((age - 5.0) / 0.6)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+        if fade <= 0.0 {
+            return;
+        }
         let text = if self.editing.is_some() {
             "Esc or click outside the note to finish.   # starts a heading, - a list."
+        } else if page_focused && self.expanded.is_some() {
+            "Ctrl-click a link to follow it, middle-click to open it beside.   Esc or Ctrl+E goes back to the board."
         } else if page_focused {
-            "Ctrl-click or middle-click a link to branch it.   Click outside the page to leave it."
+            "Ctrl-click a link to follow it, middle-click to open it beside.   Ctrl+E fills the window.   Esc leaves the page."
         } else if self.selected.len() > 1 {
             "Drag a header to move them together.   Delete removes them."
         } else {
             return;
         };
-        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.5), DIM);
+        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.5), DIM.gamma_multiply(fade));
         let size = galley.size() + vec2(28.0, 14.0);
         let rect = Rect::from_center_size(pos2(self.canvas.center().x, self.canvas.max.y - 26.0), size);
-        painter.rect_filled(rect, 999.0, Color32::from_rgba_unmultiplied(22, 25, 31, 230));
-        painter.rect_stroke(rect, 999.0, Stroke::new(1.0, CARD_EDGE), StrokeKind::Inside);
-        painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM);
+        painter.rect_filled(rect, 999.0, Color32::from_rgba_unmultiplied(22, 25, 31, 230).gamma_multiply(fade));
+        painter.rect_stroke(rect, 999.0, Stroke::new(1.0, CARD_EDGE.gamma_multiply(fade)), StrokeKind::Inside);
+        painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM.gamma_multiply(fade));
     }
 }
 

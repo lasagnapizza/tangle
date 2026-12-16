@@ -1,9 +1,10 @@
 # tangle
 
 A browser where websites are cards on a zoomable canvas. Ctrl-click a link and
-the page opens as a new card, linked to the one it came from, so a browsing
-session turns into a map you can pan around, rearrange, write notes on and come
-back to.
+the page opens as a new card, linked to the one it came from, and the view
+follows you there. A browsing session turns into a map you can pan around,
+rearrange, write notes on and come back to, and any page can fill the window
+when you want to read it like in a normal browser.
 
 Rust, with no Electron and no JavaScript shell: egui draws the canvas and
 Chromium (CEF, through the [`cef`](https://github.com/tauri-apps/cef-rs) crate)
@@ -52,10 +53,12 @@ given there.
 | Do | How |
 | --- | --- |
 | Open a page | Ctrl+T or "+ Page", type an address or a search, Enter. Right-click empty canvas for "New page here". |
-| Use a page | Click it. Click empty canvas to leave it. |
-| Branch a link into a new card | Ctrl-click or middle-click it, or right-click it and pick "Open link as a branch" |
+| Use a page | Click it. Esc (when the page does not use Esc itself) or a click on empty canvas leaves it. A page too small to read comes closer on the first click instead. |
+| Follow a link to a new card | Ctrl-click it, or right-click it and pick "Open link as a new card". The camera flies to the new card and it takes the keyboard. |
+| Open a link beside, for later | Middle-click it. The camera moves only as far as needed to show the new card, or a toast offers to go there. |
+| Read a page in the whole window | Double-click its title, press Ctrl+E, or use the corners button in its header. The page lays itself out at the window's size; links you follow stay in this mode, like switching tabs. Esc, Ctrl+E or a click on the margin goes back to the board. Ctrl+= and Ctrl+- change the text size there. |
 | Branch every link | Toolbar toggle "Branch every link" |
-| Navigate the active page | Ctrl+L, type, Enter. Back and forward: Alt+Left/Right, mouse back/forward buttons, or the arrows in its header. |
+| Navigate the active page | Ctrl+L, type, Enter. Back and forward: Alt+Left/Right, mouse back/forward buttons, or the arrows in its header. At the start of a page's own history, Back goes to the card it came from; at the end, Forward goes to the card opened from it last. |
 | Find in the page | Ctrl+F. Enter and Shift+Enter step through matches. |
 | Change a site's text size | Right-click a page: "Text size", or Ctrl+K "Larger text" / "Smaller text" |
 | See where a link goes | Point at it: its address shows at the bottom of the card |
@@ -66,7 +69,7 @@ given there.
 | Move | Drag a card's header (a note can be dragged anywhere). The whole selection moves together. |
 | Resize | Drag the grip at a card's bottom-right corner |
 | Link two cards by hand | Drag from the dot on a card's right edge onto another card |
-| Delete | Delete or Backspace removes the selected cards or link. Pages also close with the × in their header or Ctrl+W. |
+| Delete | Delete or Backspace removes the selected cards or link. Pages also close with the × in their header or Ctrl+W; closing the page you are in takes you to the card it came from. |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Closed pages come back with their last frame. |
 | Tidy up | Right-click empty canvas, "Arrange as tree" |
 | Pan | Drag empty canvas, middle-drag, or scroll anywhere but the active page |
@@ -125,6 +128,7 @@ Code:
 - `src/browser.rs`: CEF handlers and page state
 - `src/store.rs`: saving
 - `src/keys.rs`: key codes
+- `src/wheel.rs`: scroll events as the OS reports them, to Chromium
 - `src/icon.rs`: the app icon, drawn in code
 - `src/app/`: the app
   - `mod.rs`: state and the frame loop
@@ -134,7 +138,8 @@ Code:
   - `chrome.rs`: toolbar, sidebar, menus, palette, find bar, toasts
   - `layout.rs`: outline, tree layout, minimap
   - `pages.rs`: syncing with CEF and the live-page budget
-  - `camera.rs`: pan, zoom and flying
+  - `camera.rs`: pan, zoom and flights (long trips pull back mid-way, after van Wijk and Nuij)
+  - `follow.rs`: reading mode, following links, back across cards
 
 ## Status
 
@@ -154,6 +159,14 @@ keyboard input:
   kept across sleep, board switches and restarts; search across boards; the
   link address; text size; files dropped from another X11 app; Tab stepping;
   Settings and the search engine
+- the camera following a Ctrl-click, middle-click opening beside (with the Go
+  toast), Back and Forward across cards, reading mode from the title bar, the
+  header button and Ctrl+E, the window area changing in reading mode, Esc
+  leaving reading mode and the page (and staying with a page that uses Esc),
+  closing the page you read, text size keys in reading mode, a first click on
+  a page too small to read, and quitting in reading mode
+- page scrolling against the system Chromium on the same screen: a wheel
+  notch scrolls 120 px, eased by Chromium the same way
 
 An earlier build also ran on a Wayland desktop with Vulkan.
 
@@ -170,5 +183,10 @@ Not done or not checked:
 - Sleeping pages reload from their URL and lose form state. Scroll position is
   kept for the page itself, not for scrolling boxes inside it.
 - A second launch from a terminal prints some Chromium noise before it exits.
+- Touchpad scrolling is passed on as exact pixels but was only checked with
+  synthetic events, not a real touchpad. There is no glide after the fingers
+  lift.
+- Pages get a middle-click as a Ctrl-click, so a page's own middle-click
+  handling (closing tabs in a web app, X11 selection paste) does not happen.
 
 `TANGLE_DEBUG=1` logs input, actions, page requests and console messages to stderr.

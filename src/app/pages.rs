@@ -11,6 +11,7 @@ impl Tangle {
         let mut closed = Vec::new();
         let mut favicons = Vec::new();
         let mut fetch = Vec::new();
+        let mut escapes = Vec::new();
         for node in &mut self.nodes {
             let Some(page) = node.page.clone() else { continue };
             let Ok(mut s) = page.try_borrow_mut() else { continue };
@@ -32,6 +33,9 @@ impl Tangle {
                 favicons.push((node.site(), img));
             }
             node.find = s.find;
+            if std::mem::take(&mut s.escape) {
+                escapes.push(node.id);
+            }
             if s.status != node.status {
                 node.status = s.status.clone();
             }
@@ -110,6 +114,15 @@ impl Tangle {
             if let Some(n) = self.node_mut(id) {
                 n.page = None;
                 n.hidden = false;
+            }
+        }
+        // Esc the page did not use steps out one level: reading mode, then the page.
+        for id in escapes {
+            if self.expanded == Some(id) {
+                self.collapse();
+            } else if self.focused == Some(id) {
+                self.focus(None);
+                self.select_only(id);
             }
         }
         for (id, r) in requests {

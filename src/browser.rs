@@ -50,6 +50,8 @@ pub struct PageState {
     pub find: Option<(i32, i32)>,
     /// Chromium's status text: the address of the link under the pointer.
     pub status: String,
+    /// The page let an Esc go by without using it.
+    pub escape: bool,
     /// Where the page is scrolled to, as the page last reported it.
     pub scroll: Option<(f32, f32)>,
     /// Scroll to put the page back to once it has loaded (a page waking up).
@@ -83,6 +85,7 @@ impl PageState {
             favicon_image: None,
             find: None,
             status: String::new(),
+            escape: false,
             scroll: None,
             restore_scroll: None,
             downloads_done: Default::default(),
@@ -129,7 +132,8 @@ fn make_client(state: Shared) -> Client {
         PageRequestHandler::new(h.clone()),
         PageMenu::new(h.clone()),
         PageFind::new(h.clone()),
-        PageDownload::new(h),
+        PageDownload::new(h.clone()),
+        PageKeys::new(h),
     )
 }
 
@@ -181,6 +185,7 @@ wrap_client! {
         menu: ContextMenuHandler,
         find: FindHandler,
         download: DownloadHandler,
+        keys: KeyboardHandler,
     }
 
     impl Client {
@@ -207,6 +212,42 @@ wrap_client! {
         }
         fn download_handler(&self) -> Option<DownloadHandler> {
             Some(self.download.clone())
+        }
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(self.keys.clone())
+        }
+    }
+}
+
+// The native event behind a key differs per platform, and so does its type.
+#[cfg(target_os = "linux")]
+type OsKeyEvent<'a> = Option<&'a mut sys::XEvent>;
+#[cfg(target_os = "windows")]
+type OsKeyEvent<'a> = Option<&'a mut sys::MSG>;
+#[cfg(target_os = "macos")]
+type OsKeyEvent<'a> = *mut u8;
+
+wrap_keyboard_handler! {
+    pub struct PageKeys {
+        h: PageHandler,
+    }
+
+    impl KeyboardHandler {
+        fn on_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: OsKeyEvent<'_>,
+        ) -> ::std::os::raw::c_int {
+            // Chromium hands back the keys the page did not use. An Esc that
+            // comes back here lets tangle step out of the page.
+            if let Some(e) = event
+                && e.type_ == KeyEventType::RAWKEYDOWN
+                && e.windows_key_code == 0x1B
+            {
+                self.h.with(|s| s.escape = true);
+            }
+            0
         }
     }
 }

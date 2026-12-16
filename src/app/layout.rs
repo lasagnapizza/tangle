@@ -161,19 +161,8 @@ impl Tangle {
     }
 
     /// Moves animations along: the camera flying, cards gliding into place.
-    pub(super) fn animate(&mut self, now: f64, dt: f32) {
-        if let Some((pan, zoom)) = self.fly {
-            let t = 1.0 - (-dt * 12.0).exp();
-            self.pan = self.pan + (pan - self.pan) * t;
-            self.zoom += (zoom - self.zoom) * t;
-            self.last_zoom_change = now;
-            if (pan - self.pan).length() < 0.5 && (zoom - self.zoom).abs() < 0.001 {
-                self.pan = pan;
-                self.zoom = zoom;
-                self.fly = None;
-            }
-            self.dirty = true;
-        }
+    pub(super) fn animate(&mut self, now: f64, _dt: f32) {
+        self.step_flight(now);
         if let Some(anim) = &self.layout_anim {
             let t = ((now - anim.start) / 0.45).clamp(0.0, 1.0) as f32;
             let e = 1.0 - (1.0 - t).powi(3);

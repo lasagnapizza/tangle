@@ -732,7 +732,7 @@ impl Tangle {
                 Action::ZoomActual => {
                     let center = self.s2w(self.canvas.center());
                     let pan = self.canvas.size() / 2.0 - center.to_vec2();
-                    self.fly = Some((pan, 1.0));
+                    self.fly_to(pan, 1.0);
                 }
                 Action::NewPage => {
                     self.url_new_page = true;

@@ -379,7 +379,7 @@ pub struct Tangle {
     next_id: u64,
     pan: Vec2,
     zoom: f32,
-    fly: Option<(Vec2, f32)>,
+    fly: Option<camera::Flight>,
     last_zoom_change: f64,
     /// The card that has the keyboard: a page, or the note being edited.
     focused: Option<u64>,
@@ -847,9 +847,8 @@ impl eframe::App for Tangle {
                         self.fit_on_open = false;
                         self.fit_all();
                     }
-                    if let Some((pan, zoom)) = self.fly.take() {
-                        self.pan = pan;
-                        self.zoom = zoom;
+                    if let Some(f) = self.fly.take() {
+                        (self.pan, self.zoom) = self.flight_end(&f);
                     }
                 }
 

@@ -1,6 +1,60 @@
-//! Camera: world and screen coordinates, zoom, flying to places.
+//! Camera: world and screen coordinates, zoom, and flights from one view to another.
 
 use super::*;
+
+const RHO: f64 = std::f64::consts::SQRT_2;
+
+/// A camera move. Long trips pull back in the middle so you can see where you
+/// are going, then settle in (the path from van Wijk and Nuij, "Smooth and
+/// efficient zooming and panning", as d3 uses it).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Flight {
+    start: f64,
+    duration: f64,
+    /// World point in the middle of the view, and how wide the view is in world units.
+    c0: Pos2,
+    w0: f64,
+    c1: Pos2,
+    w1: f64,
+    /// Length of the path, its starting parameter, and the distance covered.
+    s: f64,
+    r0: f64,
+    d: f64,
+}
+
+impl Flight {
+    fn new(c0: Pos2, w0: f64, c1: Pos2, w1: f64, now: f64) -> Self {
+        let d = (c1 - c0).length() as f64;
+        let (s, r0) = if d < 1e-3 {
+            ((w1 / w0).ln() / RHO, 0.0)
+        } else {
+            let b = |w: f64, sign: f64| (w1 * w1 - w0 * w0 + sign * RHO.powi(4) * d * d) / (2.0 * w * RHO * RHO * d);
+            let (b0, b1) = (b(w0, 1.0), b(w1, -1.0));
+            let r0 = ((b0 * b0 + 1.0).sqrt() - b0).ln();
+            let r1 = ((b1 * b1 + 1.0).sqrt() - b1).ln();
+            ((r1 - r0) / RHO, r0)
+        };
+        let duration = (0.18 + s.abs() * 0.22).clamp(0.25, 0.85);
+        Self { start: now, duration, c0, w0, c1, w1, s, r0, d }
+    }
+
+    /// The view at `now`: (middle, width), and whether the flight is over.
+    fn at(&self, now: f64) -> (Pos2, f64, bool) {
+        let t = ((now - self.start) / self.duration).clamp(0.0, 1.0);
+        let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+        if t >= 1.0 {
+            return (self.c1, self.w1, true);
+        }
+        if self.d < 1e-3 {
+            let c = self.c0.lerp(self.c1, e as f32);
+            return (c, self.w0 * (RHO * e * self.s).exp(), false);
+        }
+        let s = e * self.s;
+        let u = self.w0 / (RHO * RHO * self.d) * (self.r0.cosh() * (RHO * s + self.r0).tanh() - self.r0.sinh());
+        let c = self.c0 + (self.c1 - self.c0) * u as f32;
+        (c, self.w0 * self.r0.cosh() / (RHO * s + self.r0).cosh(), false)
+    }
+}
 
 impl Tangle {
     // ---- camera ---------------------------------------------------------
@@ -26,17 +80,65 @@ impl Tangle {
         self.dirty = true;
     }
 
+    /// Flies to a camera (pan, zoom) from wherever the camera is now.
+    pub(super) fn fly_to(&mut self, pan: Vec2, zoom: f32) {
+        if !self.canvas.is_positive() {
+            self.pan = pan;
+            self.zoom = zoom;
+            return;
+        }
+        let zoom = zoom.clamp(0.1, 2.5);
+        if (pan - self.pan).length() < 0.5 && (zoom - self.zoom).abs() < 0.001 {
+            self.fly = None;
+            return;
+        }
+        let width = self.canvas.width() as f64;
+        let middle = |pan: Vec2, zoom: f32| ((self.canvas.size() / 2.0 - pan) / zoom).to_pos2();
+        let flight = Flight::new(
+            middle(self.pan, self.zoom),
+            width / self.zoom as f64,
+            middle(pan, zoom),
+            width / zoom as f64,
+            self.now,
+        );
+        self.fly = Some(flight);
+        self.dirty = true;
+    }
+
+    /// Moves a flight along. Called every frame from `animate`.
+    pub(super) fn step_flight(&mut self, now: f64) {
+        let Some(f) = self.fly else { return };
+        let (c, w, done) = f.at(now);
+        self.zoom = (self.canvas.width() as f64 / w.max(1.0)) as f32;
+        self.pan = self.canvas.size() / 2.0 - c.to_vec2() * self.zoom;
+        self.last_zoom_change = now;
+        self.dirty = true;
+        if done {
+            self.fly = None;
+        }
+    }
+
+    pub(super) fn flight_end(&self, f: &Flight) -> (Vec2, f32) {
+        let zoom = (self.canvas.width() as f64 / f.w1.max(1.0)) as f32;
+        (self.canvas.size() / 2.0 - f.c1.to_vec2() * zoom, zoom)
+    }
+
+    /// The zoom at which a world rect fits the canvas with room around it.
+    pub(super) fn fit_zoom(&self, world: Rect, margin: f32) -> f32 {
+        let zx = (self.canvas.width() - margin * 2.0) / world.width().max(1.0);
+        let zy = (self.canvas.height() - margin * 2.0) / world.height().max(1.0);
+        zx.min(zy).clamp(0.1, 2.5)
+    }
+
     pub(super) fn fly_to_rect(&mut self, world: Rect, max_zoom: f32) {
         if !world.is_positive() || !self.canvas.is_positive() {
             return;
         }
-        let margin = 48.0;
-        let zx = (self.canvas.width() - margin * 2.0) / world.width();
-        let zy = (self.canvas.height() - margin * 2.0) / world.height();
-        let zoom = zx.min(zy).clamp(0.1, max_zoom);
+        let zoom = self.fit_zoom(world, 48.0).min(max_zoom);
         let pan = self.canvas.size() / 2.0 - world.center().to_vec2() * zoom;
-        self.fly = Some((pan, zoom));
+        self.fly_to(pan, zoom);
     }
+
 
     pub(super) fn fit_all(&mut self) {
         let mut bounds = Rect::NOTHING;

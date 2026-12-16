@@ -91,6 +91,7 @@ impl Tangle {
                         Btn::Back => Action::Back(id),
                         Btn::Forward => Action::Forward(id),
                         Btn::Reload => Action::Reload(id),
+                        Btn::Expand | Btn::Shrink => Action::Expand(Some(id)),
                     });
                 }
             }
@@ -228,6 +229,18 @@ impl Tangle {
                             }
                         }
                         Some((id, Part::Content)) if self.editing == Some(id) => {}
+                        // In reading mode the wheel scrolls the page, wherever the pointer is.
+                        _ if self.expanded.is_some() => {
+                            let Some(id) = self.expanded else { continue };
+                            let content = self.node(id).map(|n| self.rect_w2s(n.content())).unwrap_or(Rect::NOTHING);
+                            if let Some(host) = self.node(id).and_then(|n| n.host())
+                                && content.is_positive()
+                            {
+                                let inside = p.clamp(content.min + vec2(1.0, 1.0), content.max - vec2(1.0, 1.0));
+                                let e = self.page_point(id, inside);
+                                host.send_mouse_wheel_event(Some(&e), px.x as i32, px.y as i32);
+                            }
+                        }
                         _ => {
                             let px = if modifiers.shift && px.x == 0.0 { vec2(px.y, 0.0) } else { px };
                             self.pan += px;
@@ -376,15 +389,19 @@ impl Tangle {
                             if last == id && now - t < 0.4 {
                                 self.last_header_press = (0.0, 0);
                                 if is_page(self, id) {
-                                    if let Some(r) = self.node(id).map(|n| n.full()) {
-                                        self.fly_to_rect(r, 1.0);
-                                    }
+                                    // Like a window's title bar: double-click fills the window, and back.
+                                    self.toggle_expand(Some(id));
+                                    return;
                                 } else {
                                     self.on_release = Some(Action::EditNote(id));
                                     return;
                                 }
                             } else {
                                 self.last_header_press = (now, id);
+                            }
+                            // A card filling the window stays put.
+                            if self.node(id).is_some_and(|n| n.grow > 0.0) {
+                                return;
                             }
                             Drag::Move { id, moved: false }
                         }
@@ -403,6 +420,12 @@ impl Tangle {
                 if button == egui::PointerButton::Middle {
                     self.drag = Drag::Pan { moved: false };
                 }
+            }
+            None if self.expanded.is_some() => {
+                // The margin around a page in reading mode: a click there goes back to the board.
+                self.focus(None);
+                self.clear_egui_focus();
+                self.collapse();
             }
             None => {
                 self.focus(None);

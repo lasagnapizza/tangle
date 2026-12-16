@@ -69,7 +69,7 @@ impl Tangle {
         let mut y = p.pos.y;
         loop {
             let candidate = Rect::from_min_size(pos2(x, y), size + vec2(0.0, HEADER));
-            if !self.nodes.iter().any(|n| n.full().expand(20.0).intersects(candidate)) {
+            if !self.nodes.iter().any(|n| n.rest().expand(20.0).intersects(candidate)) {
                 return pos2(x, y);
             }
             y += size.y + HEADER + 60.0;
@@ -94,10 +94,14 @@ impl Tangle {
         self.checkpoint();
         let center = self.new_page_at.take().unwrap_or_else(|| self.s2w(self.canvas.center()));
         let mut pos = center - (DEFAULT_SIZE + vec2(0.0, HEADER)) / 2.0;
-        while self.nodes.iter().any(|n| n.full().intersects(Rect::from_min_size(pos, DEFAULT_SIZE))) {
+        while self.nodes.iter().any(|n| n.rest().intersects(Rect::from_min_size(pos, DEFAULT_SIZE))) {
             pos += vec2(48.0, 48.0);
         }
         let id = self.add_page(pos, DEFAULT_SIZE, url, None);
+        if self.expanded.is_some() {
+            self.expand(id);
+            return;
+        }
         self.select_only(id);
         self.focus(Some(id));
         if let Some(r) = self.node(id).map(|n| n.full()) {
@@ -227,7 +231,7 @@ impl Tangle {
     }
 
     /// Screen rects of a page's header buttons, or None when the header is too small for them.
-    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 4]> {
+    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 5]> {
         if !n.is_page() {
             return None;
         }
@@ -236,24 +240,27 @@ impl Tangle {
         if size < 16.0 {
             return None;
         }
-        let x0 = full.max.x - size * 4.0 - 12.0 * self.zoom * 0.4;
+        let x0 = full.max.x - size * 5.0 - 12.0 * self.zoom * 0.4;
         let at = |k: f32| Rect::from_min_size(pos2(x0 + size * k, full.min.y), vec2(size, size));
+        let expand = if self.expanded == Some(n.id) { Btn::Shrink } else { Btn::Expand };
         Some([
             (Btn::Back, at(0.0)),
             (Btn::Forward, at(1.0)),
             (Btn::Reload, at(2.0)),
-            (Btn::Close, at(3.0)),
+            (expand, at(3.0)),
+            (Btn::Close, at(4.0)),
         ])
     }
 
     /// The card under a screen point, topmost first, and which part of it.
     pub(super) fn hit(&self, p: Pos2) -> Option<(u64, Part)> {
         for n in self.nodes.iter().rev() {
+            // A card in reading mode is not resized or linked from.
             let (grip, port) = self.handles(n);
-            if grip.contains(p) {
+            if n.grow <= 0.0 && grip.contains(p) {
                 return Some((n.id, Part::Grip));
             }
-            if port.contains(p) {
+            if n.grow <= 0.0 && port.contains(p) {
                 return Some((n.id, Part::Port));
             }
             let full = self.rect_w2s(n.full());
@@ -485,10 +492,12 @@ impl Tangle {
     // ---- boards ---------------------------------------------------------
 
     fn board_data(&self) -> SavedBoard {
+        // In reading mode, the board is saved as seen from before it.
+        let (pan, zoom) = self.before_expand.unwrap_or((self.pan, self.zoom));
         SavedBoard {
             name: self.board_name.clone(),
-            pan: [self.pan.x, self.pan.y],
-            zoom: self.zoom,
+            pan: [pan.x, pan.y],
+            zoom,
             next_id: self.next_id,
             nodes: self.nodes.iter().map(|n| n.saved()).collect(),
             edges: self.edges.clone(),
@@ -586,6 +595,7 @@ impl Tangle {
         self.drag = Drag::None;
         self.layout_anim = None;
         self.fly = None;
+        self.drop_expanded();
     }
 
     pub(super) fn switch_board(&mut self, id: u64) {
@@ -727,6 +737,17 @@ impl Tangle {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Action::Fit => self.fit_all(),
+                // In reading mode the page is already at 100%: these change its text size, as in a browser.
+                Action::ZoomIn | Action::ZoomOut | Action::ZoomActual if self.expanded.is_some() => {
+                    let delta = match action {
+                        Action::ZoomIn => 1,
+                        Action::ZoomOut => -1,
+                        _ => 0,
+                    };
+                    if let Some(id) = self.expanded {
+                        self.change_text_size(id, delta);
+                    }
+                }
                 Action::ZoomIn => self.zoom_at(self.canvas.center(), 1.25, self.now),
                 Action::ZoomOut => self.zoom_at(self.canvas.center(), 0.8, self.now),
                 Action::ZoomActual => {
@@ -833,7 +854,11 @@ impl Tangle {
                 }
                 Action::DeleteBoard(id) => self.confirm_delete = Some(id),
                 Action::FlyTo(id) => {
-                    if let Some(r) = self.node(id).map(|n| n.full()) {
+                    // In reading mode, going to another page keeps reading, like switching tabs.
+                    if self.expanded.is_some() && self.node(id).is_some_and(|n| n.is_page()) {
+                        self.expand(id);
+                    } else if let Some(r) = self.node(id).map(|n| n.rest()) {
+                        self.drop_expanded();
                         self.end_editing();
                         self.focus(None);
                         self.select_only(id);
@@ -879,6 +904,7 @@ impl Tangle {
                     self.toast("Removed the link", Some(("Undo", Action::Undo)));
                 }
                 Action::Branch(parent, url) => self.branch(parent, &url, None),
+                Action::Expand(id) => self.toggle_expand(id),
                 Action::OpenUrl(text) => {
                     self.url_new_page = false;
                     self.open_root(&to_url(&text));

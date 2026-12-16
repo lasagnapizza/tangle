@@ -335,6 +335,8 @@ impl Tangle {
                                 ui.add_enabled_ui(back, |ui| item(ui, "Back", "Alt+Left", Some(Action::Back(node))));
                                 ui.add_enabled_ui(fwd, |ui| item(ui, "Forward", "Alt+Right", Some(Action::Forward(node))));
                                 item(ui, "Reload", "", Some(Action::Reload(node)));
+                                let fill = if self.expanded == Some(node) { "Back to the board" } else { "Fill the window" };
+                                item(ui, fill, "Ctrl+E", Some(Action::Expand(Some(node))));
                                 ui.separator();
                                 item(ui, "Find in page", "Ctrl+F", Some(Action::Find));
                                 text_size_row(ui, node, self.node(node).map(|n| self.text_size(&n.site())).unwrap_or(100), &mut sized);
@@ -619,6 +621,11 @@ impl Tangle {
         cmd("Fit the board", "Ctrl+0", Action::Fit);
         cmd("Zoom to 100%", "Ctrl+1", Action::ZoomActual);
         if let Some(id) = active_page {
+            if self.expanded == Some(id) {
+                cmd("Back to the board", "Ctrl+E", Action::Expand(Some(id)));
+            } else {
+                cmd("Fill the window with this page", "Ctrl+E", Action::Expand(Some(id)));
+            }
             cmd("Find in page", "Ctrl+F", Action::Find);
             cmd("Copy page address", "", Action::CopyUrl(id));
             cmd("Open page in default browser", "", Action::OpenExternal(id));

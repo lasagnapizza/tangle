@@ -71,10 +71,11 @@ impl Tangle {
             return;
         }
         self.end_editing();
+        self.drop_expanded();
         let kids = self.children();
         let linked: HashSet<u64> = self.edges.iter().flat_map(|&(a, b)| [a, b]).collect();
         let outline = self.outline();
-        let size = |s: &Self, id: u64| s.node(id).map(|n| n.full().size()).unwrap_or(Vec2::ZERO);
+        let size = |s: &Self, id: u64| s.node(id).map(|n| n.rest().size()).unwrap_or(Vec2::ZERO);
 
         // Column widths by depth.
         let mut col_w: Vec<f32> = Vec::new();
@@ -107,7 +108,7 @@ impl Tangle {
             if !placed.insert(id) {
                 return y;
             }
-            let h = s.node(id).map(|n| n.full().height()).unwrap_or(0.0);
+            let h = s.node(id).map(|n| n.rest().height()).unwrap_or(0.0);
             targets.insert(id, pos2(col_x.get(depth).copied().unwrap_or(0.0), y));
             let mut bottom = y + h;
             let mut cy = y;
@@ -151,7 +152,7 @@ impl Tangle {
         for n in &self.nodes {
             if let Some(t) = targets.get(&n.id) {
                 let to = anchor + t.to_vec2();
-                bounds = bounds.union(Rect::from_min_size(to, n.full().size()));
+                bounds = bounds.union(Rect::from_min_size(to, n.rest().size()));
                 moves.push((n.id, n.pos, to));
             }
         }
@@ -161,7 +162,8 @@ impl Tangle {
     }
 
     /// Moves animations along: the camera flying, cards gliding into place.
-    pub(super) fn animate(&mut self, now: f64, _dt: f32) {
+    pub(super) fn animate(&mut self, now: f64, dt: f32) {
+        self.update_expand(dt);
         self.step_flight(now);
         if let Some(anim) = &self.layout_anim {
             let t = ((now - anim.start) / 0.45).clamp(0.0, 1.0) as f32;

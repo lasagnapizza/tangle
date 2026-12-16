@@ -72,6 +72,8 @@ impl Tangle {
     }
 
     pub(super) fn zoom_at(&mut self, screen: Pos2, factor: f32, now: f64) {
+        // Zooming the board means looking at the board: reading mode ends.
+        self.drop_expanded();
         let world = self.s2w(screen);
         self.zoom = (self.zoom * factor).clamp(0.1, 2.5);
         self.pan = screen - self.canvas.min - world.to_vec2() * self.zoom;
@@ -118,9 +120,22 @@ impl Tangle {
         }
     }
 
+    /// Where the camera is headed: the end of the flight, or where it is.
+    pub(super) fn camera_target(&self) -> (Vec2, f32) {
+        match self.fly {
+            Some(f) => self.flight_end(&f),
+            None => (self.pan, self.zoom),
+        }
+    }
+
     pub(super) fn flight_end(&self, f: &Flight) -> (Vec2, f32) {
         let zoom = (self.canvas.width() as f64 / f.w1.max(1.0)) as f32;
         (self.canvas.size() / 2.0 - f.c1.to_vec2() * zoom, zoom)
+    }
+
+    /// The world area a camera shows.
+    pub(super) fn view_of(&self, pan: Vec2, zoom: f32) -> Rect {
+        Rect::from_min_size((-pan / zoom).to_pos2(), self.canvas.size() / zoom)
     }
 
     /// The zoom at which a world rect fits the canvas with room around it.
@@ -141,9 +156,10 @@ impl Tangle {
 
 
     pub(super) fn fit_all(&mut self) {
+        self.drop_expanded();
         let mut bounds = Rect::NOTHING;
         for n in &self.nodes {
-            bounds = bounds.union(n.full());
+            bounds = bounds.union(n.rest());
         }
         self.fly_to_rect(bounds, 1.0);
     }

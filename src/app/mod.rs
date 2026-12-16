@@ -9,6 +9,7 @@
 mod camera;
 mod chrome;
 mod draw;
+mod follow;
 mod graph;
 mod input;
 mod layout;
@@ -120,6 +121,10 @@ struct Node {
     scroll: (f32, f32),
     /// The address of the link under the pointer.
     status: String,
+    /// How far the card has grown into reading mode: 0 on the board, 1 filling the window.
+    grow: f32,
+    /// The card's rect in reading mode (world), kept while it grows and shrinks.
+    big: Rect,
 }
 
 impl Node {
@@ -150,6 +155,8 @@ impl Node {
             find: None,
             scroll: (0.0, 0.0),
             status: String::new(),
+            grow: 0.0,
+            big: Rect::NOTHING,
         }
     }
 
@@ -185,12 +192,24 @@ impl Node {
         if self.is_page() { HEADER } else { 0.0 }
     }
 
-    fn full(&self) -> Rect {
+    /// The card where it sits on the board, header included.
+    fn rest(&self) -> Rect {
         Rect::from_min_size(self.pos, self.size + vec2(0.0, self.header()))
     }
 
+    /// The card as it is shown: its place on the board, or on its way to filling the window.
+    fn full(&self) -> Rect {
+        if self.grow <= 0.0 {
+            return self.rest();
+        }
+        let t = self.grow * self.grow * (3.0 - 2.0 * self.grow);
+        let (a, b) = (self.rest(), self.big);
+        Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
+    }
+
     fn content(&self) -> Rect {
-        Rect::from_min_size(self.pos + vec2(0.0, self.header()), self.size)
+        let f = self.full();
+        Rect::from_min_max(f.min + vec2(0.0, self.header()), f.max)
     }
 
     fn browser(&self) -> Option<cef::Browser> {
@@ -256,6 +275,8 @@ enum Btn {
     Back,
     Forward,
     Reload,
+    Expand,
+    Shrink,
     Close,
 }
 
@@ -332,6 +353,8 @@ enum Action {
     TextSize(u64, i8),
     Settings,
     WelcomeBoard,
+    /// Reading mode on or off: this page, or (None) the active one.
+    Expand(Option<u64>),
     /// Files dropped on the canvas, at this world position.
     OpenFiles(Vec<PathBuf>, Pos2),
 }
@@ -440,6 +463,10 @@ pub struct Tangle {
     settings_open: bool,
     /// Files are being dragged over the window.
     files_hovering: bool,
+    /// The page in reading mode, filling the window.
+    expanded: Option<u64>,
+    /// The camera from before reading mode, to go back to.
+    before_expand: Option<(Vec2, f32)>,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
     palette: Option<Palette>,
@@ -516,6 +543,8 @@ impl Tangle {
             text_sizes: state.text_sizes.clone(),
             settings_open: false,
             files_hovering: false,
+            expanded: None,
+            before_expand: None,
             favicons: HashMap::new(),
             toasts: Vec::new(),
             palette: None,
@@ -748,6 +777,7 @@ impl eframe::App for Tangle {
                     Key::Equals | Key::Plus => Some(Action::ZoomIn),
                     Key::Minus => Some(Action::ZoomOut),
                     Key::Comma => Some(Action::Settings),
+                    Key::E => Some(Action::Expand(None)),
                     _ => None,
                 }
             } else if *key == Key::Tab && canvas_has_keys && !modifiers.alt {

@@ -30,7 +30,15 @@ impl Tangle {
                 self.draw_edge(&painter, na, nb, state);
             }
         }
+        // Reading mode dims the board behind the page that is growing to fill the window.
+        let veil = self.nodes.iter().filter(|n| n.grow > 0.0).max_by(|a, b| a.grow.total_cmp(&b.grow)).map(|n| (n.id, n.grow));
         for node in &self.nodes {
+            if let Some((id, grow)) = veil
+                && id == node.id
+            {
+                let t = grow * grow * (3.0 - 2.0 * grow);
+                painter.rect_filled(self.canvas, 0.0, Color32::from_black_alpha((170.0 * t) as u8));
+            }
             self.draw_node(&painter, node, hover, now);
         }
         self.note_editor(ui);
@@ -174,6 +182,16 @@ impl Tangle {
                 painter.line_segment([r.left_top(), r.right_bottom()], s);
                 painter.line_segment([r.right_top(), r.left_bottom()], s);
             }
+            // Four corners pointing out (fill the window) or in (back to the board).
+            Btn::Expand | Btn::Shrink => {
+                let k = r.width() * 0.36;
+                let out = b == Btn::Expand;
+                for (corner, sx, sy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+                    let (p, d) = if out { (corner, 1.0) } else { (corner + vec2(sx * k, sy * k), -1.0) };
+                    painter.line_segment([p, p + vec2(sx * k * d, 0.0)], s);
+                    painter.line_segment([p, p + vec2(0.0, sy * k * d)], s);
+                }
+            }
         }
     }
 
@@ -221,6 +239,9 @@ impl Tangle {
 
         // Resize grip and link port, shown when they can be used.
         let resizing = matches!(self.drag, Drag::Resize { id: r, .. } if r == id);
+        if node.grow > 0.0 {
+            return;
+        }
         if (selected && self.selected.len() == 1) || hover_part == Some(Part::Grip) || resizing {
             let c = content.max - vec2(3.0, 3.0);
             let color = if hover_part == Some(Part::Grip) || resizing { ACCENT } else { DIM };
@@ -273,7 +294,7 @@ impl Tangle {
         let font = 13.0 * self.zoom;
         let pad = 12.0 * self.zoom;
         let buttons = self.header_buttons(node);
-        let buttons_w = if buttons.is_some() { header.height() * 4.0 } else { 0.0 };
+        let buttons_w = if buttons.is_some() { header.height() * 5.0 } else { 0.0 };
         let favicon = self.favicons.get(&node.site()).and_then(|t| t.as_ref());
         if font < 9.0 {
             // Too small to read in the header: label the card from above instead.
@@ -322,7 +343,7 @@ impl Tangle {
                     Btn::Back => node.can_back,
                     Btn::Forward => node.can_forward,
                     Btn::Reload => node.page.is_some(),
-                    Btn::Close => true,
+                    Btn::Expand | Btn::Shrink | Btn::Close => true,
                 };
                 self.draw_button(painter, b, r, enabled, hover_part == Some(Part::Button(b)));
             }

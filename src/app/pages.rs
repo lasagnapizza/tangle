@@ -174,6 +174,18 @@ impl Tangle {
                     host.was_hidden(1);
                     node.hidden = true;
                 }
+                // The page is as big as its card is shown: this follows reading mode growing and shrinking.
+                let want = node.content().size();
+                let want = (want.x.round().max(1.0) as i32, want.y.round().max(1.0) as i32);
+                let resized = node
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.try_borrow_mut().ok())
+                    .map(|mut s| std::mem::replace(&mut s.size, want) != want)
+                    .unwrap_or(false);
+                if resized {
+                    host.was_resized();
+                }
                 if visible && settled && (node.dsf - dsf).abs() > 0.01 {
                     node.dsf = dsf;
                     if let Some(page) = &node.page
@@ -201,9 +213,10 @@ impl Tangle {
             let branch_all = self.branch_all;
             if let Some(node) = self.node_mut(id) {
                 node.dsf = dsf;
+                let size = node.content().size();
                 node.page = Some(browser::open(
                     &node.url,
-                    (node.size.x as i32, node.size.y as i32),
+                    (size.x.round() as i32, size.y.round() as i32),
                     dsf,
                     branch_all,
                     Some(node.scroll),

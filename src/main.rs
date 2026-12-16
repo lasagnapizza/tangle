@@ -3,6 +3,7 @@ mod browser;
 mod icon;
 mod keys;
 mod store;
+mod wheel;
 
 use cef::{args::Args, *};
 use std::process::ExitCode;

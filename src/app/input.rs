@@ -208,14 +208,15 @@ impl Tangle {
                     self.pointer_button(ctx, *pos, *button, *pressed, *modifiers, now);
                 }
                 Event::MouseWheel { unit, delta, modifiers, .. } => {
+                    let (unit, delta) = (*unit, *delta);
                     let p = self.pointer;
                     if self.over_ui(p) {
                         continue;
                     }
                     let px = match unit {
-                        egui::MouseWheelUnit::Point => *delta,
-                        egui::MouseWheelUnit::Line => *delta * 48.0,
-                        egui::MouseWheelUnit::Page => *delta * self.canvas.height(),
+                        egui::MouseWheelUnit::Point => delta,
+                        egui::MouseWheelUnit::Line => delta * 48.0,
+                        egui::MouseWheelUnit::Page => delta * self.canvas.height(),
                     };
                     if modifiers.ctrl || modifiers.mac_cmd {
                         self.zoom_at(p, (px.y * 0.002).exp(), now);
@@ -223,22 +224,16 @@ impl Tangle {
                     }
                     match self.hit(p) {
                         Some((id, Part::Content)) if Some(id) == self.focused && self.editing != Some(id) => {
-                            if let Some(host) = self.node(id).and_then(|n| n.host()) {
-                                let e = self.page_point(id, p);
-                                host.send_mouse_wheel_event(Some(&e), px.x as i32, px.y as i32);
-                            }
+                            self.send_wheel(id, p, unit, delta, *modifiers);
                         }
                         Some((id, Part::Content)) if self.editing == Some(id) => {}
                         // In reading mode the wheel scrolls the page, wherever the pointer is.
                         _ if self.expanded.is_some() => {
                             let Some(id) = self.expanded else { continue };
                             let content = self.node(id).map(|n| self.rect_w2s(n.content())).unwrap_or(Rect::NOTHING);
-                            if let Some(host) = self.node(id).and_then(|n| n.host())
-                                && content.is_positive()
-                            {
+                            if content.is_positive() {
                                 let inside = p.clamp(content.min + vec2(1.0, 1.0), content.max - vec2(1.0, 1.0));
-                                let e = self.page_point(id, inside);
-                                host.send_mouse_wheel_event(Some(&e), px.x as i32, px.y as i32);
+                                self.send_wheel(id, inside, unit, delta, *modifiers);
                             }
                         }
                         _ => {
@@ -263,6 +258,17 @@ impl Tangle {
                 self.send_key(&host, ev);
             }
         }
+    }
+
+    /// Scrolls page `id` as the OS asked, with the pointer at `screen`.
+    fn send_wheel(&self, id: u64, screen: Pos2, unit: egui::MouseWheelUnit, delta: Vec2, modifiers: Modifiers) {
+        let Some(n) = self.node(id) else { return };
+        let Some(host) = n.host() else { return };
+        let at = self.s2w(screen) - n.content().min;
+        let mut e = crate::wheel::wheel_event(unit, delta, self.zoom);
+        (e.x, e.y, e.screen_x, e.screen_y) = (at.x, at.y, at.x, at.y);
+        e.modifiers = self.buttons | keys::flags(&modifiers);
+        host.send_wheel_event(Some(&e));
     }
 
     fn pointer_button(

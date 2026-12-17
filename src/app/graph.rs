@@ -377,6 +377,14 @@ impl Tangle {
         }
     }
 
+    /// Forgets a card in the undo history too, so that undo cannot bring it back.
+    pub(super) fn forget(&mut self, id: u64) {
+        forget_in(&mut self.undo, id);
+        forget_in(&mut self.redo, id);
+        self.graveyard.remove(&id);
+        self.graveyard_scroll.remove(&id);
+    }
+
     /// Remembers the board as it is, before a change.
     pub(super) fn checkpoint(&mut self) {
         let snap = self.snapshot();
@@ -1071,6 +1079,17 @@ pub(super) fn ellipsize(s: &str, max: usize) -> String {
     }
 }
 
+/// Takes a card out of every undo step. Steps that differed only by that card
+/// now change nothing, so they go too.
+fn forget_in(history: &mut Vec<Snapshot>, id: u64) {
+    for snap in history.iter_mut() {
+        snap.nodes.retain(|n| n.id != id);
+        snap.edges.retain(|(a, b)| *a != id && *b != id);
+        snap.pictures.retain(|p| p.id != id);
+    }
+    history.dedup();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,6 +1111,19 @@ mod tests {
 
     fn step(nodes: Vec<SavedNode>, edges: Vec<(u64, u64)>, pictures: Vec<Picture>) -> Snapshot {
         Snapshot { nodes, edges, pictures }
+    }
+
+    #[test]
+    fn a_card_that_left_for_a_download_is_gone_from_undo() {
+        // Card 2 was branched off card 1, which moved while 2 was loading.
+        let mut history = vec![
+            step(vec![card(1, 0.0)], vec![], vec![]),
+            step(vec![card(1, 0.0), card(2, 50.0)], vec![(1, 2)], vec![]),
+            step(vec![card(1, 10.0), card(2, 50.0)], vec![(1, 2)], vec![]),
+        ];
+        forget_in(&mut history, 2);
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|s| s.nodes.iter().all(|n| n.id == 1) && s.edges.is_empty()));
     }
 
     #[test]

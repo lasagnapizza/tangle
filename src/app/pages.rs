@@ -180,6 +180,8 @@ impl Tangle {
                 t.downloading.push(page);
             }
             t.remove_node(id);
+            // Undo must not bring it back: it would download the file again.
+            t.forget(id);
             t.dirty = true;
         });
     }

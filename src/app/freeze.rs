@@ -95,6 +95,10 @@ impl Tangle {
         n.cursor = CursorIcon::Default;
         n.frozen = true;
         n.thumb_dirty = true;
+        if debug() {
+            let [w, h] = n.last_image.as_ref().map_or([0, 0], |i| i.resolution());
+            eprintln!("tangle: froze {id} at {w}x{h}");
+        }
         // Save the picture now, not with the next round of snapshots.
         self.last_thumbs = f64::NEG_INFINITY;
         self.dirty = true;
@@ -103,6 +107,9 @@ impl Tangle {
     /// Lets a frozen page load again. It wakes like a sleeping one: at its
     /// address and scroll, showing its picture until the page is ready.
     pub(super) fn thaw(&mut self, id: u64) {
+        if debug() {
+            eprintln!("tangle: thaw {id}");
+        }
         if let Some(n) = self.node_mut(id) {
             n.frozen = false;
             n.freezing = None;

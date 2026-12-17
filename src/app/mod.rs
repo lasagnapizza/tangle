@@ -378,10 +378,31 @@ enum Action {
 }
 
 /// The cards and links of a board, for undo.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Snapshot {
     nodes: Vec<SavedNode>,
     edges: Vec<(u64, u64)>,
+    /// The pictures of frozen pages, which nothing else keeps once they thaw.
+    pictures: Vec<Picture>,
+}
+
+/// What a frozen page shows, and the scroll it loads again at.
+#[derive(Clone)]
+struct Picture {
+    id: u64,
+    image: Arc<egui::ColorImage>,
+    scroll: (f32, f32),
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        // A frozen page's picture never changes: the same picture is the same allocation.
+        let same = |a: &Picture, b: &Picture| a.id == b.id && Arc::ptr_eq(&a.image, &b.image);
+        self.nodes == other.nodes
+            && self.edges == other.edges
+            && self.pictures.len() == other.pictures.len()
+            && self.pictures.iter().zip(&other.pictures).all(|(a, b)| same(a, b))
+    }
 }
 
 struct Toast {

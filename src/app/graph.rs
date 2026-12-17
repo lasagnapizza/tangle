@@ -368,6 +368,12 @@ impl Tangle {
                 .map(|n| SavedNode { scroll: [0.0, 0.0], frozen: n.frozen || n.freezing.is_some(), ..n.saved() })
                 .collect(),
             edges: self.edges.clone(),
+            pictures: self
+                .nodes
+                .iter()
+                .filter(|n| n.frozen)
+                .filter_map(|n| Some(Picture { id: n.id, image: n.last_image.clone()?, scroll: n.scroll }))
+                .collect(),
         }
     }
 
@@ -415,6 +421,7 @@ impl Tangle {
     }
 
     fn restore(&mut self, snap: Snapshot) {
+        let picture = |id: u64| snap.pictures.iter().find(|p| p.id == id).cloned();
         let mut flips = Vec::new();
         let keep: Vec<u64> = snap.nodes.iter().map(|n| n.id).collect();
         let gone: Vec<u64> = self.nodes.iter().map(|n| n.id).filter(|id| !keep.contains(id)).collect();
@@ -449,7 +456,14 @@ impl Tangle {
                     if let Some(scroll) = self.graveyard_scroll.remove(&s.id) {
                         n.scroll = scroll;
                     }
-                    let image = self.graveyard.remove(&s.id).or_else(|| store::load_thumb(self.board, s.id).map(Arc::new));
+                    let kept = self.graveyard.remove(&s.id);
+                    let image = match picture(s.id) {
+                        Some(p) => {
+                            n.scroll = p.scroll;
+                            Some(p.image)
+                        }
+                        None => kept.or_else(|| store::load_thumb(self.board, s.id).map(Arc::new)),
+                    };
                     if let Some(img) = image {
                         n.texture = Some(self.ctx.load_texture(
                             format!("page-{}-{}", self.board, s.id),
@@ -466,10 +480,15 @@ impl Tangle {
             }
         }
         for (id, frozen) in flips {
-            if frozen {
-                self.start_freeze(id);
-            } else {
-                self.thaw(id);
+            match (frozen, picture(id)) {
+                // Frozen again as it was, not as the page shows now.
+                (true, Some(p)) => {
+                    if let Some(s) = snap.nodes.iter().find(|s| s.id == id) {
+                        self.refreeze(id, p, &s.url, &s.title);
+                    }
+                }
+                (true, None) => self.start_freeze(id),
+                (false, _) => self.thaw(id),
             }
         }
         self.edges = snap.edges;
@@ -1049,5 +1068,40 @@ pub(super) fn ellipsize(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('\u{2026}');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(id: u64, x: f32) -> SavedNode {
+        SavedNode {
+            id,
+            kind: Kind::Page,
+            url: String::new(),
+            title: String::new(),
+            text: String::new(),
+            color: 0,
+            pos: [x, 0.0],
+            size: [100.0, 100.0],
+            scroll: [0.0, 0.0],
+            frozen: false,
+        }
+    }
+
+    fn step(nodes: Vec<SavedNode>, edges: Vec<(u64, u64)>, pictures: Vec<Picture>) -> Snapshot {
+        Snapshot { nodes, edges, pictures }
+    }
+
+    #[test]
+    fn an_undo_step_tells_one_frozen_picture_from_another() {
+        let picture = |image: &Arc<egui::ColorImage>| Picture { id: 1, image: image.clone(), scroll: (0.0, 0.0) };
+        let first = Arc::new(egui::ColorImage::filled([2, 2], Color32::WHITE));
+        let second = Arc::new(egui::ColorImage::filled([2, 2], Color32::WHITE));
+        let a = step(vec![card(1, 0.0)], vec![], vec![picture(&first)]);
+        assert!(a == step(vec![card(1, 0.0)], vec![], vec![picture(&first)]));
+        assert!(a != step(vec![card(1, 0.0)], vec![], vec![picture(&second)]));
+        assert!(a != step(vec![card(1, 0.0)], vec![], vec![]));
     }
 }

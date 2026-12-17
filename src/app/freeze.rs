@@ -3,6 +3,7 @@
 //! nothing reloads, and a stray scroll or click cannot change it.
 
 use super::*;
+use egui::TextureOptions;
 
 /// The longest a freezing page waits for a sharp frame before it keeps what it has.
 const SHARP_WAIT: f64 = 1.5;
@@ -58,6 +59,23 @@ impl Tangle {
             }
             _ => self.finish_freeze(id),
         }
+    }
+
+    /// Freezes a page again with a picture it had before, the way undo puts it back.
+    pub(super) fn refreeze(&mut self, id: u64, picture: Picture, url: &str, title: &str) {
+        let ctx = self.ctx.clone();
+        let board = self.board;
+        let Some(n) = self.node_mut(id) else { return };
+        n.url = url.to_string();
+        n.title = title.to_string();
+        n.scroll = picture.scroll;
+        let image = egui::ImageData::Color(picture.image.clone());
+        match &mut n.texture {
+            Some(t) => t.set(image, TextureOptions::LINEAR),
+            None => n.texture = Some(ctx.load_texture(format!("page-{board}-{id}"), image, TextureOptions::LINEAR)),
+        }
+        n.last_image = Some(picture.image);
+        self.finish_freeze(id);
     }
 
     /// Keeps what the page shows now and closes its browser.

@@ -51,6 +51,11 @@ impl Tangle {
             node.cursor = s.cursor;
             if node.waking && !s.loading && s.frame.is_some() {
                 node.waking = false;
+                // Loaded again to be frozen: let it scroll back into place first.
+                if let Some(f) = &mut node.freezing {
+                    f.settle = now + super::freeze::SETTLE;
+                    f.give_up = f.give_up.max(f.settle + 1.0);
+                }
             }
             if s.frame_dirty && !node.waking {
                 s.frame_dirty = false;
@@ -237,10 +242,12 @@ impl Tangle {
                 if (host.zoom_level() - levels[i]).abs() > 0.001 {
                     host.set_zoom_level(levels[i]);
                 }
-                if visible && node.hidden {
+                // A page being frozen keeps drawing, even off screen.
+                let drawn = visible || node.freezing.is_some();
+                if drawn && node.hidden {
                     host.was_hidden(0);
                     node.hidden = false;
-                } else if !visible && !node.hidden {
+                } else if !drawn && !node.hidden {
                     host.was_hidden(1);
                     node.hidden = true;
                 }
@@ -281,21 +288,7 @@ impl Tangle {
             if self.live_count() >= max_live() && !self.sleep_oldest_hidden(view) {
                 break;
             }
-            let branch_all = self.branch_all;
-            if let Some(node) = self.node_mut(id) {
-                node.dsf = dsf;
-                let size = node.content().size();
-                node.page = Some(browser::open(
-                    &node.url,
-                    (size.x.round() as i32, size.y.round() as i32),
-                    dsf,
-                    branch_all,
-                    Some(node.scroll),
-                ));
-                node.waking = node.texture.is_some();
-                node.hidden = false;
-                node.loading = true;
-            }
+            self.wake(id, dsf);
         }
         while self.live_count() > max_live() {
             if !self.sleep_oldest_hidden(view) {
@@ -304,12 +297,31 @@ impl Tangle {
         }
     }
 
+    /// Opens a sleeping page again at its address and scroll. It shows its
+    /// picture until the page has loaded.
+    pub(super) fn wake(&mut self, id: u64, dsf: f32) {
+        let branch_all = self.branch_all;
+        let Some(node) = self.node_mut(id) else { return };
+        node.dsf = dsf;
+        let size = node.content().size();
+        node.page = Some(browser::open(
+            &node.url,
+            (size.x.round() as i32, size.y.round() as i32),
+            dsf,
+            branch_all,
+            Some(node.scroll),
+        ));
+        node.waking = node.texture.is_some();
+        node.hidden = false;
+        node.loading = true;
+    }
+
     /// Closes the live page seen longest ago that is off screen. Its last frame stays.
     pub(super) fn sleep_oldest_hidden(&mut self, view: Rect) -> bool {
         let victim = self
             .nodes
             .iter()
-            .filter(|n| n.page.is_some() && Some(n.id) != self.focused)
+            .filter(|n| n.page.is_some() && Some(n.id) != self.focused && n.freezing.is_none())
             .filter(|n| !self.rect_w2s(n.full()).intersects(view))
             .min_by(|a, b| a.last_visible.total_cmp(&b.last_visible))
             .map(|n| n.id);

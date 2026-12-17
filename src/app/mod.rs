@@ -130,8 +130,19 @@ struct Node {
     big: Rect,
     /// Kept as a picture: no browser, no input, never reloads.
     frozen: bool,
-    /// Asked to freeze and waiting for a sharp frame: (since when, at what scale).
-    freezing: Option<(f64, f32)>,
+    /// Asked to freeze and waiting for a sharp frame.
+    freezing: Option<Freezing>,
+}
+
+/// A page drawn again, or loaded again, before it freezes.
+#[derive(Clone, Copy)]
+struct Freezing {
+    /// The scale it is drawn at.
+    want: f32,
+    /// Not before then: a page that has just loaded again is still scrolling back into place.
+    settle: f64,
+    /// By then it keeps whatever it shows.
+    give_up: f64,
 }
 
 impl Node {

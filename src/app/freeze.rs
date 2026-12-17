@@ -5,8 +5,13 @@
 use super::*;
 use egui::TextureOptions;
 
-/// The longest a freezing page waits for a sharp frame before it keeps what it has.
+/// The longest a page drawn again waits for a sharp frame before it keeps what it has.
 const SHARP_WAIT: f64 = 1.5;
+/// The longest a sleeping page waits to load again before it keeps its old picture.
+const WAKE_WAIT: f64 = 12.0;
+/// How long a page that has just loaded again gets to scroll back into place.
+/// It scrolls once more 700 ms after loading, for pages that grow.
+pub(super) const SETTLE: f64 = 0.9;
 
 impl Tangle {
     /// Freezes a page (`on`), or lets it load again.
@@ -38,27 +43,57 @@ impl Tangle {
         if self.expanded == Some(id) {
             self.collapse();
         }
+        let (now, ppp) = (self.now, self.ppp);
         let Some(n) = self.node(id) else { return };
-        let (dsf, waking, host, grown) = (n.dsf, n.waking, n.host(), n.grow > 0.0);
-        let want = freeze_scale(dsf, self.ppp);
-        match host {
-            // Drawn small from far away, the frame would stay blurry: draw it again at full size first.
-            Some(host) if ((dsf - want).abs() > 0.01 || grown) && !waking => {
-                let now = self.now;
-                if let Some(n) = self.node_mut(id) {
-                    n.dsf = want;
-                    n.freezing = Some((now, want));
-                    if let Some(page) = &n.page
-                        && let Ok(mut s) = page.try_borrow_mut()
-                    {
-                        s.dsf = want;
-                    }
-                }
-                host.notify_screen_info_changed();
-                host.was_resized();
+        let want = freeze_scale(n.dsf, ppp);
+        let host = n.host();
+        if host.is_none() || n.waking {
+            // Asleep, it shows the picture it had. That will do if it is sharp;
+            // if not, the page loads again first.
+            let sharp = n.last_image.as_ref().is_some_and(|img| sharp_enough(img.resolution()[0], n.size.x, ppp));
+            if sharp {
+                self.finish_freeze(id);
+                return;
             }
-            _ => self.finish_freeze(id),
+            match host {
+                Some(host) => self.redraw_at(id, &host, want),
+                None => self.wake(id, want),
+            }
+            if let Some(n) = self.node_mut(id) {
+                n.freezing = Some(Freezing { want, settle: now, give_up: now + WAKE_WAIT });
+            }
+            if debug() {
+                eprintln!("tangle: freeze {id}: loading again first");
+            }
+            return;
         }
+        let Some(host) = host else { return };
+        // Drawn small from far away, the frame would stay blurry: draw it again at full size first.
+        if (n.dsf - want).abs() > 0.01 || n.grow > 0.0 {
+            self.redraw_at(id, &host, want);
+            if let Some(n) = self.node_mut(id) {
+                n.freezing = Some(Freezing { want, settle: now, give_up: now + SHARP_WAIT });
+            }
+            if debug() {
+                eprintln!("tangle: freeze {id}: drawing again first");
+            }
+        } else {
+            self.finish_freeze(id);
+        }
+    }
+
+    /// Has a live page drawn again at another scale.
+    fn redraw_at(&mut self, id: u64, host: &BrowserHost, dsf: f32) {
+        if let Some(n) = self.node_mut(id) {
+            n.dsf = dsf;
+            if let Some(page) = &n.page
+                && let Ok(mut s) = page.try_borrow_mut()
+            {
+                s.dsf = dsf;
+            }
+        }
+        host.notify_screen_info_changed();
+        host.was_resized();
     }
 
     /// Freezes a page again with a picture it had before, the way undo puts it back.
@@ -141,12 +176,17 @@ impl Tangle {
             .nodes
             .iter()
             .filter(|n| {
-                let Some((since, want)) = n.freezing else { return false };
-                let width = n.size.x * want;
-                let sharp = n.last_image.as_ref().is_some_and(|img| (img.resolution()[0] as f32 - width).abs() <= 2.0);
+                let Some(f) = n.freezing else { return false };
                 // Still shrinking back from reading mode: its frames are the wrong size.
-                let home = n.grow <= 0.0;
-                n.page.is_none() || (home && (sharp || now - since > SHARP_WAIT))
+                if n.grow > 0.0 {
+                    return false;
+                }
+                if n.page.is_none() || now > f.give_up {
+                    return true;
+                }
+                let width = n.size.x * f.want;
+                let sharp = n.last_image.as_ref().is_some_and(|img| (img.resolution()[0] as f32 - width).abs() <= 2.0);
+                sharp && !n.waking && now >= f.settle
             })
             .map(|n| n.id)
             .collect();
@@ -154,6 +194,12 @@ impl Tangle {
             self.finish_freeze(id);
         }
     }
+}
+
+/// Whether a picture `width` pixels wide is sharp on a card `card` points wide:
+/// at least one image pixel per screen pixel at 100%.
+fn sharp_enough(width: usize, card: f32, ppp: f32) -> bool {
+    width as f32 >= card * ppp - 2.0
 }
 
 /// The scale a page is frozen at, from the one it is drawn at now: at least
@@ -164,7 +210,16 @@ fn freeze_scale(current: f32, ppp: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::freeze_scale;
+    use super::{freeze_scale, sharp_enough};
+
+    #[test]
+    fn a_saved_thumbnail_is_not_sharp_enough_to_freeze() {
+        // Thumbnails are saved at most 960 pixels wide.
+        assert!(!sharp_enough(960, 1024.0, 1.0));
+        assert!(!sharp_enough(1024, 1024.0, 2.0));
+        assert!(sharp_enough(1024, 1024.0, 1.0));
+        assert!(sharp_enough(2048, 1024.0, 2.0));
+    }
 
     #[test]
     fn a_page_seen_from_far_away_freezes_sharp() {

@@ -184,8 +184,9 @@ Not done or not checked:
 - Sleeping pages reload from their URL and lose form state. Scroll position is
   kept for the page itself, not for scrolling boxes inside it. Unfreezing a
   page is the same: it loads again from its address.
-- A frozen page is kept as one picture of its window, not the whole page, and
-  a page frozen while asleep keeps its smaller saved picture.
+- A frozen page is kept as one picture of its window, not the whole page. A
+  page frozen while asleep keeps its picture if it is sharp; if not, the page
+  loads again first, so the picture shows it as it is now.
 - A second launch from a terminal prints some Chromium noise before it exits.
 - Touchpad scrolling is passed on as exact pixels but was only checked with
   synthetic events, not a real touchpad. There is no glide after the fingers

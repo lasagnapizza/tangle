@@ -81,7 +81,7 @@ given there.
 | Boards | "+" next to BOARDS creates one. Double-click a board to rename it. Right-click for Rename and Delete. |
 | Sidebar | Ctrl+B (Ctrl+Shift+B while a page has the keyboard) |
 | Copy the board as Markdown | Ctrl+K, "Copy board as Markdown": an outline of pages as links, with the notes |
-| Downloads | Saved to your Downloads folder, with a toast to show the file. A new card whose link turns out to be a file leaves the board, and the download carries on. |
+| Downloads | Saved to your Downloads folder, with a toast to show the file. A new card whose link turns out to be a file leaves the board, and the download carries on. A saved card whose address leads to a file now stays frozen as its picture, and nothing is downloaded. |
 | Settings | Ctrl+, or the gear in the toolbar: search engine, pages kept awake, minimap, text sizes |
 | See the welcome board again | Ctrl+K, "Show the welcome board" |
 | Quit | Ctrl+Q |

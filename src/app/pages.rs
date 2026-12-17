@@ -1,6 +1,7 @@
 //! Live pages: pulling frames and requests out of CEF, and which pages stay awake.
 
 use super::*;
+use super::graph::ellipsize;
 use crate::browser::{self, PageRequest};
 use egui::TextureOptions;
 
@@ -137,6 +138,7 @@ impl Tangle {
                     PageRequest::Adopt(_) => "adopt popup".to_string(),
                     PageRequest::ContextMenu { link } => format!("menu link={link}"),
                     PageRequest::Download { path, done } => format!("download {} done={done}", path.display()),
+                    PageRequest::NowAFile => "now a file".to_string(),
                 };
                 eprintln!("tangle: request from {id}: {what}");
             }
@@ -153,6 +155,7 @@ impl Tangle {
                 PageRequest::ContextMenu { link } => {
                     self.menu = Some(Menu { kind: MenuKind::Page { node: id, link }, pos: self.pointer });
                 }
+                PageRequest::NowAFile => self.now_a_file(id),
                 PageRequest::Download { path, done } => {
                     if !done && self.never_shown(id) {
                         self.leave_for_download(id);
@@ -189,6 +192,19 @@ impl Tangle {
             t.forget(id);
             t.dirty = true;
         });
+    }
+
+    /// A card woke up at an address that now leads to a file. Nothing was
+    /// downloaded, as nobody asked for it: the card stays as its picture.
+    fn now_a_file(&mut self, id: u64) {
+        let Some(n) = self.node(id) else { return };
+        let label = ellipsize(&n.label(), 42);
+        if n.last_image.is_some() {
+            self.finish_freeze(id);
+            self.toast(format!("\u{201c}{label}\u{201d} leads to a file now, so its card stays frozen"), None);
+        } else {
+            self.toast(format!("\u{201c}{label}\u{201d} leads to a file now"), None);
+        }
     }
 
     /// Passes on news from pages that left the board for a download, and

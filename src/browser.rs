@@ -19,6 +19,8 @@ pub enum PageRequest {
     ContextMenu { link: String },
     /// A download started (`done` false) or finished (`done` true).
     Download { path: std::path::PathBuf, done: bool },
+    /// The page was waking up, and its address leads to a file now. The file was not downloaded.
+    NowAFile,
 }
 
 pub struct PageState {
@@ -61,6 +63,8 @@ pub struct PageState {
     pub committed: bool,
     /// Downloads started here and not yet finished, failed or cancelled.
     pub downloads_running: u32,
+    /// Opened to wake a card that showed this address before.
+    pub woken: bool,
     downloads_done: std::collections::HashSet<u32>,
 }
 
@@ -95,16 +99,19 @@ impl PageState {
             restore_scroll: None,
             committed: false,
             downloads_running: 0,
+            woken: false,
             downloads_done: Default::default(),
         }
     }
 }
 
 /// Creates a live browser for `url` and returns its shared state. `scroll`
-/// puts the page back where it was, once it has loaded.
+/// wakes a card that showed this page before: the page goes back where it
+/// was once it has loaded.
 pub fn open(url: &str, size: (i32, i32), dsf: f32, branch_all: bool, scroll: Option<(f32, f32)>) -> Shared {
     let mut st = PageState::new(url, size, dsf);
     st.branch_all = branch_all;
+    st.woken = scroll.is_some();
     st.restore_scroll = scroll.filter(|s| s.0 > 0.0 || s.1 > 0.0);
     let state = Rc::new(RefCell::new(st));
     let window_info = WindowInfo {
@@ -690,7 +697,21 @@ wrap_download_handler! {
             _url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> ::std::os::raw::c_int {
-            1
+            // A card waking up at an address that leads to a file now: nobody asked for the file.
+            let refuse = self
+                .h
+                .with(|s| {
+                    let refuse = s.woken && !s.committed;
+                    if refuse {
+                        s.requests.push(PageRequest::NowAFile);
+                    }
+                    refuse
+                })
+                .unwrap_or(false);
+            if crate::app::debug() {
+                eprintln!("tangle: can_download refuse={refuse}");
+            }
+            (!refuse) as ::std::os::raw::c_int
         }
 
         fn on_before_download(

@@ -361,10 +361,11 @@ impl Tangle {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             // Scrolling a page is not an edit: leave it out, so it never makes an undo step.
+            // A page on its way to freezing counts as frozen, so that undo takes the freeze back.
             nodes: self
                 .nodes
                 .iter()
-                .map(|n| SavedNode { scroll: [0.0, 0.0], ..n.saved() })
+                .map(|n| SavedNode { scroll: [0.0, 0.0], frozen: n.frozen || n.freezing.is_some(), ..n.saved() })
                 .collect(),
             edges: self.edges.clone(),
         }
@@ -426,7 +427,7 @@ impl Tangle {
                     n.pos = pos2(s.pos[0], s.pos[1]);
                     n.text = s.text.clone();
                     n.color = s.color;
-                    if n.frozen != s.frozen {
+                    if (n.frozen || n.freezing.is_some()) != s.frozen {
                         flips.push((s.id, s.frozen));
                     }
                     let size = vec2(s.size[0], s.size[1]);

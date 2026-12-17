@@ -520,9 +520,12 @@ impl Tangle {
                 out.push(Action::NewNote(None));
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
-                // Reading a frozen page, nothing has the keyboard: Esc goes back to the board.
+                // Reading a frozen page, nothing has the keyboard: Esc closes a
+                // menu, then goes back to the board.
                 if self.expanded.is_some() {
-                    out.push(Action::Expand(None));
+                    if self.menu.take().is_none() {
+                        out.push(Action::Expand(None));
+                    }
                 } else {
                     self.selected.clear();
                     self.selected_edge = None;

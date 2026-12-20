@@ -1,45 +1,44 @@
-//! The app icon, drawn in code: three cards joined by links, like a board.
+//! The app icon, drawn in code: Bobbin on a Thread card.
 
-const BG: [f32; 3] = [22.0, 26.0, 34.0];
-const LINK: [f32; 3] = [128.0, 140.0, 165.0];
-const CARDS: [([f32; 2], [f32; 2], [f32; 3]); 3] = [
-    ([0.27, 0.50], [0.115, 0.095], [122.0, 162.0, 247.0]),
-    ([0.74, 0.29], [0.10, 0.08], [232.0, 197.0, 92.0]),
-    ([0.74, 0.71], [0.10, 0.08], [120.0, 200.0, 140.0]),
-];
+use crate::mark::{ICON, to_segment};
 
-/// RGBA pixels of a `size` x `size` icon.
+const THREAD: [f32; 3] = [255.0, 90.0, 74.0];
+const CHALK: [f32; 3] = [246.0, 241.0, 231.0];
+const NIGHT: [f32; 3] = [21.0, 23.0, 43.0];
+
+/// How much of the card's width the mark takes.
+const MARK: f32 = 0.8;
+
+/// RGBA pixels of a `size` x `size` icon. The line gets thicker as the icon
+/// shrinks, and under 20 pixels the pupils go: the loops do the looking.
 pub fn rgba(size: u32) -> Vec<u8> {
     let s = size as f32;
-    // The links: cubic curves from the first card's right edge to the others' left edges.
-    let mut links = Vec::new();
-    for &(c, h, _) in &CARDS[1..] {
-        let from = [CARDS[0].0[0] + CARDS[0].1[0], CARDS[0].0[1]];
-        let to = [c[0] - h[0], c[1]];
-        let dx = (to[0] - from[0]) * 0.5;
-        let pts: Vec<[f32; 2]> = (0..=32)
-            .map(|i| {
-                let t = i as f32 / 32.0;
-                let u = 1.0 - t;
-                let b = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
-                [b(from[0], from[0] + dx, to[0] - dx, to[0]), b(from[1], from[1], to[1], to[1])]
-            })
-            .collect();
-        links.push(pts);
-    }
+    let mark = ICON.mark(64);
+    // The mark sits in the middle of the card.
+    let top = (1.0 - mark.height * MARK) / 2.0;
+    let place = |p: [f32; 2]| [(1.0 - MARK) / 2.0 + p[0] * MARK, top + p[1] * MARK];
+    let line: Vec<[f32; 2]> = mark.line.iter().map(|p| place(*p)).collect();
+    // Widths as in the brand files, where the mark is 160 across.
+    let stroke = match size {
+        48.. => 13.0,
+        24..=47 => 16.0,
+        _ => 19.0,
+    } / 160.0
+        * MARK;
+    let pupils = if size >= 20 { mark.pupils([0.18, 0.0]).to_vec() } else { Vec::new() };
+
     let mut out = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
             let p = [(x as f32 + 0.5) / s, (y as f32 + 0.5) / s];
             let mut c = [0.0f32; 4];
-            over(&mut c, BG, cover(round_rect(p, [0.5, 0.5], [0.46, 0.46], 0.21), s));
-            for pts in &links {
-                let d = pts.windows(2).map(|w| segment(p, w[0], w[1])).fold(f32::MAX, f32::min);
-                over(&mut c, LINK, cover(d - 0.018, s));
-            }
-            for &(center, half, color) in &CARDS {
-                over(&mut c, BG, cover(round_rect(p, center, [half[0] + 0.025, half[1] + 0.025], 0.05), s));
-                over(&mut c, color, cover(round_rect(p, center, half, 0.032), s));
+            over(&mut c, THREAD, cover(round_rect(p, [0.5, 0.5], [0.5, 0.5], 0.24), s));
+            let d = line.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f32::MAX, f32::min);
+            over(&mut c, CHALK, cover(d - stroke / 2.0, s));
+            for (centre, r) in &pupils {
+                let centre = place(*centre);
+                let d = ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)).sqrt();
+                over(&mut c, NIGHT, cover(d - r * MARK, s));
             }
             let i = ((y * size + x) * 4) as usize;
             let a = c[3].max(1e-6);
@@ -58,6 +57,7 @@ pub fn write_png(path: &std::path::Path, size: u32) -> image::ImageResult<()> {
     buf.save(path)
 }
 
+/// How much of a pixel a shape covers, from its signed distance `d` to the pixel's middle.
 fn cover(d: f32, s: f32) -> f32 {
     (0.5 - d * s).clamp(0.0, 1.0)
 }
@@ -77,9 +77,43 @@ fn round_rect(p: [f32; 2], c: [f32; 2], half: [f32; 2], r: f32) -> f32 {
     outside + qx.max(qy).min(0.0) - r
 }
 
-fn segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
-    let (apx, apy) = (p[0] - a[0], p[1] - a[1]);
-    let t = ((apx * abx + apy * aby) / (abx * abx + aby * aby).max(1e-9)).clamp(0.0, 1.0);
-    ((apx - abx * t).powi(2) + (apy - aby * t).powi(2)).sqrt()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(buf: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * size + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    }
+
+    fn count(buf: &[u8], color: [u8; 3]) -> usize {
+        buf.chunks(4).filter(|p| p[3] == 255 && p[..3] == color).count()
+    }
+
+    #[test]
+    fn the_icon_is_a_thread_card_with_round_corners() {
+        let icon = rgba(64);
+        assert_eq!(pixel(&icon, 64, 0, 0)[3], 0);
+        assert_eq!(pixel(&icon, 64, 63, 63)[3], 0);
+        assert_eq!(pixel(&icon, 64, 32, 3), [255, 90, 74, 255]);
+        assert_eq!(pixel(&icon, 64, 3, 32), [255, 90, 74, 255]);
+    }
+
+    #[test]
+    fn bobbin_is_a_chalk_line_with_night_pupils() {
+        let icon = rgba(128);
+        assert!(count(&icon, [246, 241, 231]) > 400, "chalk: {}", count(&icon, [246, 241, 231]));
+        assert!(count(&icon, [21, 23, 43]) > 60, "night: {}", count(&icon, [21, 23, 43]));
+        // Two loops: each half of the card holds half of the line. Not exactly,
+        // because both pupils look the same way and hide a little of it.
+        let half = |from: u32| (0..128u32).flat_map(|y| (from..from + 64).map(move |x| (x, y))).filter(|&(x, y)| pixel(&icon, 128, x, y) == [246, 241, 231, 255]).count();
+        assert!(half(0).abs_diff(half(64)) * 50 < half(0), "{} and {}", half(0), half(64));
+    }
+
+    #[test]
+    fn a_small_icon_keeps_the_loops_and_drops_the_pupils() {
+        let icon = rgba(16);
+        assert_eq!(count(&icon, [21, 23, 43]), 0);
+        assert!(count(&icon, [246, 241, 231]) > 0);
+    }
 }

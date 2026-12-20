@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tangle Browser: the browser that knows how you got here</title>
+<meta name="description" content="Tangle Browser puts every page on a canvas as a card. Follow a link and the new page stays tied to the one it came from. Open source, written in Rust.">
+<meta name="theme-color" content="#15172b">
+<meta property="og:title" content="Tangle Browser">
+<meta property="og:description" content="The browser that knows how you got here. Every page is a card, and every link you follow leaves a thread.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Fredoka.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Nunito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<!-- Two things are still to fill in, both marked with class="todo": the repository address and the licence. -->
+</head>
+<body>
+<a class="skip" href="#night">Skip to the story</a>
+
+<!-- The mark: a thread that loops twice. Drawn once, used wherever Bobbin appears. -->
+<svg class="symbols" aria-hidden="true"><symbol id="thread" viewBox="0 0 160 94" overflow="visible"><path d="M12.6 76.9C14.6 75.8 20.9 72.8 24.5 70.4C28.1 68.0 31.5 65.2 34.3 62.3C37.2 59.5 39.6 56.4 41.6 53.3C43.6 50.2 45.1 46.9 46.2 43.8C47.3 40.7 47.9 37.5 48.1 34.5C48.4 31.6 48.1 28.7 47.5 26.1C46.9 23.5 45.9 21.0 44.6 19.0C43.3 16.9 41.7 15.1 39.9 13.7C38.1 12.4 36.1 11.3 34.0 10.7C32.0 10.1 29.7 9.8 27.6 10.0C25.5 10.2 23.3 10.8 21.3 11.8C19.4 12.7 17.5 14.1 15.9 15.8C14.3 17.5 12.9 19.6 12.0 21.9C11.0 24.2 10.2 26.9 10.0 29.7C9.8 32.5 9.9 35.5 10.5 38.6C11.1 41.6 12.1 44.9 13.6 48.0C15.1 51.2 17.0 54.4 19.4 57.4C21.8 60.4 24.6 63.4 27.8 66.1C31.0 68.8 34.7 71.3 38.6 73.5C42.5 75.7 46.8 77.7 51.3 79.2C55.7 80.7 60.5 82.0 65.3 82.8C70.1 83.6 75.1 84.0 80.0 84.0C84.9 84.0 89.9 83.6 94.7 82.8C99.5 82.0 104.3 80.7 108.7 79.2C113.2 77.7 117.5 75.7 121.4 73.5C125.3 71.3 129.0 68.8 132.2 66.1C135.4 63.4 138.2 60.4 140.6 57.4C143.0 54.4 144.9 51.2 146.4 48.0C147.9 44.9 148.9 41.6 149.5 38.6C150.1 35.5 150.2 32.5 150.0 29.7C149.8 26.9 149.0 24.2 148.0 21.9C147.1 19.6 145.7 17.5 144.1 15.8C142.5 14.1 140.6 12.7 138.7 11.8C136.7 10.8 134.5 10.2 132.4 10.0C130.3 9.8 128.0 10.1 126.0 10.7C123.9 11.3 121.9 12.4 120.1 13.7C118.3 15.1 116.7 16.9 115.4 19.0C114.1 21.0 113.1 23.5 112.5 26.1C111.9 28.7 111.6 31.6 111.9 34.5C112.1 37.5 112.7 40.7 113.8 43.8C114.9 46.9 116.4 50.2 118.4 53.3C120.4 56.4 122.8 59.5 125.7 62.3C128.5 65.2 131.9 68.0 135.5 70.4C139.1 72.8 145.4 75.8 147.4 76.9"/></symbol></svg>
+
+<header class="top wrap">
+  <a href="#top"><img src="lockup.svg" alt="Tangle Browser" width="276" height="36"></a>
+  <nav aria-label="On this page">
+    <a href="#night">The night</a>
+    <a href="#source">Source</a>
+    <a class="button button--small" href="#install">Get Tangle</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero wrap" id="top">
+  <div class="hero__words">
+    <h1>The browser that knows how you <span class="underlined">got here.<svg viewBox="0 0 300 26" aria-hidden="true"><path pathLength="1" d="M4 15C60 5 112 23 170 13 212 6 216-5 197 0 181 4 190 21 231 17 262 14 281 11 297 13"/></svg></span></h1>
+    <p class="hero__lead">Tangle Browser puts every page on a canvas as a card. Follow a link and the new page stays tied to the one it came from. Get lost on purpose, then follow the thread back.</p>
+    <div class="hero__actions">
+      <a class="button" href="#install">Get Tangle</a>
+      <a class="quiet-link" href="#source">Read the source</a>
+    </div>
+    <p class="hero__facts">Open source. Written in Rust, no Electron. Runs on Linux today.</p>
+  </div>
+
+  <!-- A small board that grows. It needs no script: the links in the cards are labels for the hidden choices below. -->
+  <div class="demo">
+    <input class="unseen" type="radio" name="hop" id="hop1" aria-label="Start over with one page">
+    <input class="unseen" type="radio" name="hop" id="hop2" aria-label="Follow the first link">
+    <input class="unseen" type="radio" name="hop" id="hop3" aria-label="Follow the second link">
+    <input class="unseen" type="radio" name="hop" id="hop4" aria-label="Add a note">
+    <div class="board well">
+      <svg class="board__threads" viewBox="0 0 540 500" aria-hidden="true">
+        <path class="t1" pathLength="1" d="M240 150C276 150 264 176 300 176"/><circle class="grow g2" cx="240" cy="150" r="5"/>
+        <path class="t2" pathLength="1" d="M408 266C408 300 492 290 482 328 475 355 436 346 446 321 456 298 496 328 472 368 459 389 438 392 406 392"/><circle class="grow g3" cx="408" cy="266" r="5"/>
+      </svg>
+      <div class="page" style="--x: 24; --y: 28; --h: 186">
+        <div class="page__bar"><i class="fav" style="--c: var(--sky)"></i>Graph theory</div>
+        <div class="page__body">
+          <div class="page__title">Graph theory</div>
+          <div class="page__text">The study of dots joined by lines. It began with a puzzle about a walk, the <label class="l1" for="hop2">Seven Bridges of K&ouml;nigsberg</label>.</div>
+        </div>
+      </div>
+      <div class="page grow g2" style="--x: 300; --y: 92; --h: 174">
+        <div class="page__bar"><i class="fav" style="--c: var(--mint)"></i>Seven Bridges of K&ouml;nigsberg</div>
+        <div class="page__body">
+          <div class="page__title">Seven Bridges</div>
+          <div class="page__row">
+            <div class="page__text">Cross all seven once? You cannot, proved <label class="l2" for="hop3">Leonhard Euler</label>.</div>
+            <svg class="bridges" viewBox="0 0 150 96" role="img" aria-label="The seven bridges drawn as a graph"><path d="M40 48Q54 18 92 12M40 48Q76 34 92 12M40 48Q54 78 92 84M40 48Q76 62 92 84M92 12l36 36-36 36M40 48h88"/><circle cx="40" cy="48" r="7"/><circle cx="92" cy="12" r="7"/><circle cx="92" cy="84" r="7"/><circle cx="128" cy="48" r="7"/></svg>
+          </div>
+        </div>
+      </div>
+      <div class="page grow g3" style="--x: 190; --y: 316; --h: 156">
+        <div class="page__bar"><i class="fav" style="--c: var(--pink)"></i>Leonhard Euler</div>
+        <div class="page__body">
+          <div class="page__title">Leonhard Euler</div>
+          <div class="page__text">Swiss mathematician, 1707 to 1783. He settled the bridges and started a field.</div>
+        </div>
+      </div>
+      <div class="board__note grow g4">came for graph theory, stayed for the bridges</div>
+      <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="29.0" cy="35.1" r="10.0"/><circle cx="131.0" cy="35.1" r="10.0"/></g></svg>
+    </div>
+    <div class="demo__say">
+      <div class="say0">Three pages, two links, one note. <label class="pill" for="hop1">Try it yourself</label></div>
+      <div class="say1">Click the outlined link in the card.</div>
+      <div class="say3">Now leave yourself a note. <label class="pill pill--thread" for="hop4">+ Note</label></div>
+      <div class="say4">That is the whole idea. <label class="pill" for="hop1">Again</label></div>
+    </div>
+  </div>
+</section>
+
+<div class="wrap"><svg class="thread" data-from="160" data-to="500" viewBox="0 0 1000 130" height="130" preserveAspectRatio="none" aria-hidden="true"><path d="M160 0 C160 39 210 68 296 68 C344 68 370 55 364 40 C358 23 302 23 296 40 C290 57 324 74 370 77 C460 81 500 94 500 130"/></svg></div>
+
+<section class="tabs wrap" aria-labelledby="tabs-title">
+  <p class="eyebrow">MEANWHILE, IN A NORMAL BROWSER</p>
+  <div class="tabbar" role="img" aria-label="A tab bar with sixteen tabs, each squeezed down to two letters">
+    <div class="tabbar__tabs">
+        <div class="tab"><i class="fav" style="--c: var(--sky)"></i><b>Gr</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--mint)"></i><b>Se</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--pink)"></i><b>In</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--pink)"></i><b>Le</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sun)"></i><b>ca</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sky)"></i><b>We</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--lilac)"></i><b>Ba</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--fog)"></i><b>Ne</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--pink)"></i><b>Eu</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sun)"></i><b>Ka</b>&times;</div>
+        <div class="tab tab--open"><i class="fav" style="--c: var(--mint)"></i><b>Se</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sun)"></i><b>ru</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sky)"></i><b>Ma</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--sky)"></i><b>Gr</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--mint)"></i><b>K&ouml;</b>&times;</div>
+        <div class="tab"><i class="fav" style="--c: var(--pink)"></i><b>Le</b>&times;</div>
+    </div>
+    <div class="tabbar__address">en.wikipedia.org/wiki/Seven_Bridges_of_K&ouml;nigsberg</div>
+  </div>
+  <h2 id="tabs-title">Which one was the bridges thing?</h2>
+  <p>A row of tabs tells you what is open. It does not tell you why. Tangle keeps the why.</p>
+</section>
+
+<div class="night wrap" id="night">
+  <svg class="thread" data-from="500" data-to="320" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M500 0 C500 45 530 78 444 78 C396 78 370 63 376 46 C382 27 438 27 444 46 C450 66 416 86 370 88 C280 93 320 108 320 150"/></svg>
+
+  <article class="stop stop--left card">
+    <p class="when">11:04 pm</p>
+    <div class="card__bar"><i class="fav"></i>Graph theory<span class="card__site">en.wikipedia.org</span><span class="card__tools"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5 5 8l4.5 4.5"/></svg><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5 11 8l-4.5 4.5"/></svg><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8a4.5 4.5 0 1 1-1.9-3.7"/><path d="m10.4 1.8.5 2.7-2.7.5"/></svg><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2.8 5l10.4 6M13.2 5 2.8 11"/></svg><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9"/></svg></span></div>
+    <div class="card__page">
+      <h2 class="h2">It starts with one page.</h2>
+      <p>Open a page and it lands on the canvas as a card. Pan around it. Zoom in until the text is sharp. Park it wherever it makes sense to you.</p>
+      <ul class="handles">
+        <li><span><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6 2 8l2 2M12 6l2 2-2 2"/></svg></span>Drag the header to move it</li>
+        <li><span><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m13 5-8 8M13 9.5 9.5 13"/></svg></span>Drag the corner to resize it</li>
+        <li><span><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" style="color: var(--thread); stroke-width: 2.4"><circle cx="8" cy="8" r="4"/></svg></span>Drag the dot to tie it to another card</li>
+        <li><span><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></span>Double-click the title to read it full size</li>
+      </ul>
+    </div>
+    <i class="card__port" aria-hidden="true"></i>
+    <i class="card__grip" aria-hidden="true"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m13 5-8 8M13 9.5 9.5 13"/></svg></i>
+  </article>
+
+  <svg class="thread" data-from="320" data-to="680" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M320 0 C320 45 380 78 466 78 C514 78 540 63 534 46 C528 27 472 27 466 46 C460 66 494 86 540 88 C630 93 680 108 680 150"/></svg>
+
+  <article class="stop stop--right link-stop well">
+    <p class="when">11:19 pm</p>
+    <div class="link-stop__words">
+      <h2 class="h2">Then one link.</h2>
+      <p class="soft">Ctrl-click it. The new page opens as its own card, tied to the page it came from, and the view flies over to it.</p>
+      <ul class="shortcuts">
+        <li><span class="keys"><kbd>Ctrl</kbd><span>+</span><kbd>click</kbd></span>a new card, and you go with it</li>
+        <li><kbd>Middle click</kbd>a new card beside, for later</li>
+        <li><span class="keys"><kbd>Alt</kbd><span>+</span><kbd><span class="unseen">Left</span><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7 4 3 8l4 4"/></svg></kbd></span>back, all the way to the card you came from</li>
+      </ul>
+    </div>
+    <svg class="link-stop__picture" viewBox="0 0 220 230" aria-hidden="true">
+      <rect x="6" y="8" width="104" height="72" rx="10" fill="#23274a" stroke="#343968" stroke-width="1.5"/><rect x="6.75" y="28" width="102.5" height="51.25" fill="#f8f6ef"/><rect x="18" y="38" width="64" height="6" rx="3" fill="#dad7cc"/><rect x="18" y="52" width="46" height="6" rx="3" fill="#7fa2ee"/><rect x="18" y="66" width="74" height="6" rx="3" fill="#dad7cc"/>
+      <path d="M64 55C150 55 190 70 176 104 166 128 128 118 138 96 148 76 196 100 176 140 168 156 160 150 160 148" fill="none" stroke="#ff5a4a" stroke-width="4" stroke-linecap="round"/><circle cx="64" cy="55" r="5.5" fill="#ff5a4a"/>
+      <rect x="104" y="146" width="110" height="78" rx="10" fill="#23274a" stroke="#ff5a4a" stroke-width="2.5"/><rect x="105.5" y="166" width="107" height="56.5" fill="#f8f6ef"/><rect x="116" y="176" width="70" height="6" rx="3" fill="#dad7cc"/><rect x="116" y="190" width="84" height="6" rx="3" fill="#dad7cc"/><rect x="116" y="204" width="52" height="6" rx="3" fill="#dad7cc"/>
+    </svg>
+  </article>
+
+  <svg class="thread" data-from="680" data-to="320" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M680 0 C680 45 620 78 534 78 C486 78 460 63 466 46 C472 27 528 27 534 46 C540 66 506 86 460 88 C370 93 320 108 320 150"/></svg>
+
+  <!-- The dots are real: pick one and the note takes its colour. -->
+  <article class="stop stop--left notes">
+    <input class="unseen" type="radio" name="yarn" id="yarn-sun" aria-label="Sun note">
+    <input class="unseen" type="radio" name="yarn" id="yarn-mint" aria-label="Mint note">
+    <input class="unseen" type="radio" name="yarn" id="yarn-sky" aria-label="Sky note">
+    <input class="unseen" type="radio" name="yarn" id="yarn-pink" aria-label="Pink note">
+    <input class="unseen" type="radio" name="yarn" id="yarn-lilac" aria-label="Lilac note">
+    <input class="unseen" type="radio" name="yarn" id="yarn-fog" aria-label="Fog note">
+    <div class="note note--big">
+      <p class="when">12:02 am</p>
+      <h2 class="h2"><span class="mark" aria-hidden="true">#</span> You have a thought.<span class="caret" aria-hidden="true"></span></h2>
+      <p><span class="mark" aria-hidden="true">-</span> Double-click the canvas, or press N</p>
+      <p><span class="mark" aria-hidden="true">-</span> Start a line with # for a heading</p>
+      <p><span class="mark" aria-hidden="true">-</span> Start it with - for a bullet</p>
+      <p><span class="mark" aria-hidden="true">-</span> Right-click for one of six colours. Try them:</p>
+      <div class="yarn">
+        <label for="yarn-sun" style="--c: var(--sun)" title="Sun"></label>
+        <label for="yarn-mint" style="--c: var(--mint)" title="Mint"></label>
+        <label for="yarn-sky" style="--c: var(--sky)" title="Sky"></label>
+        <label for="yarn-pink" style="--c: var(--pink)" title="Pink"></label>
+        <label for="yarn-lilac" style="--c: var(--lilac)" title="Lilac"></label>
+        <label for="yarn-fog" style="--c: var(--fog)" title="Fog"></label>
+      </div>
+    </div>
+    <p class="note note--small">came for graph theory, stayed for the bridges</p>
+  </article>
+
+  <svg class="thread" data-from="320" data-to="680" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M320 0 C320 45 380 78 466 78 C514 78 540 63 534 46 C528 27 472 27 466 46 C460 66 494 86 540 88 C630 93 680 108 680 150"/></svg>
+
+  <article class="stop stop--right card card--frozen">
+    <p class="when">12:41 am</p>
+    <div class="card__bar"><i class="fav" style="--c: var(--pink)"></i>Leonhard Euler<span class="card__site">en.wikipedia.org</span><span class="frozen-tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2.8 5l10.4 6M13.2 5 2.8 11"/></svg>Frozen</span></div>
+    <div class="card__page">
+      <h2 class="h2">You find a keeper.</h2>
+      <p>Freeze a page and it becomes a picture of what it shows. It never reloads and never scrolls away, so the tree you built stays as it is. Across restarts too.</p>
+    </div>
+    <div class="dozing">
+      <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><path d="M22.7 39.5A10.0 10.0 0 0 0 42.7 39.5Z"/><path d="M124.7 39.5A10.0 10.0 0 0 0 144.7 39.5Z"/></g></svg>
+      <p>The rest doze off on their own. Six pages stay awake at a time unless you change that. The others keep their last frame and wake up when you come back.</p>
+    </div>
+  </article>
+
+  <svg class="thread" data-from="680" data-to="500" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M680 0 C680 45 710 78 624 78 C576 78 550 63 556 46 C562 27 618 27 624 46 C630 66 596 86 550 88 C460 93 500 108 500 150"/></svg>
+
+  <!-- The button is a label for the hidden checkbox: checked, the cards slide into a tree. -->
+  <article class="stop stop--wide tidy">
+    <p class="when">1:30 am</p>
+    <input class="unseen" type="checkbox" id="tidy" aria-label="Arrange the board as a tree">
+    <div class="tidy__words">
+      <h2 class="h2">By now it is a mess.</h2>
+      <p class="soft">That is fine. It is called Tangle. When you want order, one command lays the whole board out as a tree.</p>
+      <label class="button" for="tidy"><span class="say-mess">Arrange as tree</span><span class="say-tidy">Mess it up again</span></label>
+    </div>
+    <div class="tidy__board well" aria-hidden="true">
+      <svg class="wires--mess" viewBox="0 0 560 320" aria-hidden="true"><path d="M280 157C200 150 160 250 82 243"/><path d="M280 157C360 170 400 60 474 63"/><path d="M82 243C200 310 360 200 470 255"/><path d="M474 63C340-10 200 110 76 59"/><path d="M474 63C540 160 380 300 282 273"/></svg>
+      <svg class="wires--tree" viewBox="0 0 560 320" aria-hidden="true"><path d="M116 160C175 160 175 89 234 89"/><path d="M116 160C175 160 175 231 234 231"/><path d="M326 89H444"/><path d="M326 231C385 231 385 195 444 195"/><path d="M326 231C385 231 385 267 444 267"/></svg>
+        <div class="mini" style="--x: 41.79%; --y: 40.00%; --r: -5deg; --tx: 4.29%; --ty: 40.94%; --c: var(--sky)"></div>
+        <div class="mini" style="--x: 6.43%; --y: 66.88%; --r: 6deg; --tx: 41.79%; --ty: 18.75%; --c: var(--mint)"></div>
+        <div class="mini" style="--x: 76.43%; --y: 10.62%; --r: 4deg; --tx: 41.79%; --ty: 63.12%; --c: var(--pink)"></div>
+        <div class="mini" style="--x: 75.71%; --y: 70.62%; --r: -7deg; --tx: 79.29%; --ty: 18.75%; --c: var(--sun)"></div>
+        <div class="mini" style="--x: 5.36%; --y: 9.38%; --r: 8deg; --tx: 79.29%; --ty: 51.88%; --c: var(--lilac)"></div>
+        <div class="mini" style="--x: 42.14%; --y: 76.25%; --r: -4deg; --tx: 79.29%; --ty: 74.38%; --c: var(--fog)"></div>
+    </div>
+  </article>
+
+  <svg class="thread" data-from="500" data-to="500" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M500 0 C500 45 380 78 466 78 C514 78 540 63 534 46 C528 27 472 27 466 46 C460 66 494 86 540 88 C630 93 500 108 500 150"/></svg>
+
+  <section class="stop stop--wide finale" aria-labelledby="finale-title">
+    <p class="when">2:07 am</p>
+    <h2 id="finale-title">How did I get here?</h2>
+    <p class="finale__answer">Like this.</p>
+    <ol class="trail">
+        <li><span class="trail__stop"><i class="fav" style="--c: var(--sky)"></i><span><b>Graph theory</b><small>11:04 pm</small></span></span><svg class="knot" viewBox="0 0 46 22" aria-hidden="true"><path d="M2 12c10 0 14 6 22 3 7-3 4-12-1-11-5 1-4 10 5 11 8 1 10-3 16-3"/></svg></li>
+        <li><span class="trail__stop"><i class="fav" style="--c: var(--mint)"></i><span><b>Seven Bridges</b><small>11:19 pm</small></span></span><svg class="knot" viewBox="0 0 46 22" aria-hidden="true"><path d="M2 12c10 0 14 6 22 3 7-3 4-12-1-11-5 1-4 10 5 11 8 1 10-3 16-3"/></svg></li>
+        <li><span class="trail__stop"><i class="fav" style="--c: var(--pink)"></i><span><b>Leonhard Euler</b><small>12:41 am</small></span></span><svg class="knot" viewBox="0 0 46 22" aria-hidden="true"><path d="M2 12c10 0 14 6 22 3 7-3 4-12-1-11-5 1-4 10 5 11 8 1 10-3 16-3"/></svg></li>
+        <li><span class="trail__stop"><i class="fav" style="--c: var(--lilac)"></i><span><b>Basel problem</b><small>1:30 am</small></span></span><svg class="knot" viewBox="0 0 46 22" aria-hidden="true"><path d="M2 12c10 0 14 6 22 3 7-3 4-12-1-11-5 1-4 10 5 11 8 1 10-3 16-3"/></svg></li>
+        <li><span class="trail__stop trail__stop--here"><i class="fav" style="--c: var(--night)"></i><span><b>You are here</b><small>2:07 am</small></span></span></li>
+    </ol>
+    <div class="keeps">
+      <div class="keep"><span class="keep__glyph" style="--c: var(--sun)"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3.5 3.5L13 4.5"/></svg></span><h3>Still here tomorrow</h3><p>Boards save as you go. Quit, restart, come back next week. Every card is where you left it, scrolled to where you were.</p></div>
+      <div class="keep"><span class="keys"><kbd>Ctrl</kbd><span>+</span><kbd>K</kbd></span><h3>Lost one anyway?</h3><p>Ctrl+K finds any card on any board, any board, or a command.</p></div>
+      <div class="keep"><span class="keep__glyph" style="--c: var(--mint)"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h9"/></svg></span><h3>Take it with you</h3><p>Copy the board as Markdown: an outline of your pages as links, with your notes in it.</p></div>
+    </div>
+  </section>
+</div>
+
+<div class="closing wrap">
+  <svg class="thread" data-from="500" data-to="180" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M500 0 C500 45 460 78 374 78 C326 78 300 63 306 46 C312 27 368 27 374 46 C380 66 346 86 300 88 C210 93 180 108 180 150"/></svg>
+
+  <section class="made">
+    <div class="facts">
+      <h2>What is in it</h2>
+      <p class="facts__serves">One browser. Serves one curious person.</p>
+      <dl>
+        <div><dt>Rust</dt><dd>the whole app</dd></div>
+        <div><dt>egui</dt><dd>draws the canvas</dd></div>
+        <div><dt>Chromium</dt><dd>draws each page, off screen</dd></div>
+        <div class="facts__none"><dt>Electron</dt><dd>none</dd></div>
+        <div><dt>JavaScript shell</dt><dd>none</dd></div>
+      </dl>
+      <p class="facts__runs">Runs on Linux today. Not built yet for macOS or Windows.</p>
+    </div>
+    <div class="made__words">
+      <h2 class="h2">Built the stubborn way.</h2>
+      <p class="soft">Tangle Browser is written in Rust. No Electron and no JavaScript shell. egui draws the canvas and Chromium renders each page off screen into a texture, so zooming a page is only scaling a picture.</p>
+    </div>
+  </section>
+
+  <svg class="thread" data-from="180" data-to="640" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M180 0 C180 45 290 78 376 78 C424 78 450 63 444 46 C438 27 382 27 376 46 C370 66 404 86 450 88 C540 93 640 108 640 150"/></svg>
+
+  <section class="get" id="install">
+    <div class="get__words">
+      <h2 class="h2">Pull the thread.</h2>
+      <p class="soft">It builds from source on Linux today. The code is cross-platform, but nobody has built it on macOS or Windows yet.</p>
+      <a class="quiet-link" href="#source">Read the source</a>
+    </div>
+    <pre tabindex="0" aria-label="Install commands"><code><i># Chromium's runtime, once (about 1.6 GB unpacked)</i>
+cargo install export-cef-dir
+export-cef-dir --force ~/.local/share/cef
+
+<i># build and install for your user</i>
+git clone <span class="todo">[REPO URL]</span>
+cd tangle
+./install.sh</code></pre>
+  </section>
+</div>
+</main>
+
+<footer class="foot wrap" id="source">
+  <div class="foot__words">
+    <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="35.7" cy="35.1" r="10.0"/></g><path class="lid" d="M121.0 31.6Q131.0 46.6 141.0 31.6"/></svg>
+    <p>Tangle Browser is open source, and loose ends are welcome. Issues and pull requests live at <span class="todo">[REPO URL]</span>.</p>
+  </div>
+  <p class="foot__licence">Licence: <span class="todo">[LICENCE]</span></p>
+</footer>
+
+<!-- Nothing above needs this script. It does two things: the thread is let out
+     along its own length as you scroll, and Bobbin's eyes follow the pointer. -->
+<script>
+(() => {
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+  // The markup holds each stretch of thread as a drawing stretched to fit, which
+  // is what shows without this script. Here it is drawn again to the page's real
+  // width, so its loop stays round and its length can be measured.
+  const threads = [...document.querySelectorAll(".thread")].map((svg) => ({
+    svg, path: svg.querySelector("path"), from: svg.dataset.from / 1000, to: svg.dataset.to / 1000, length: 0,
+  }));
+
+  const draw = (t) => {
+    const w = t.svg.clientWidth, h = t.svg.clientHeight;
+    if (!w || !h) return;
+    const a = t.from * w, b = t.to * w, mid = (a + b) / 2, way = b >= a ? 1 : -1;
+    const k = Math.min(1.12, Math.max(0.55, w / 1000));   // the loop grows with the page, within reason
+    const x = (n) => (mid + way * n * k).toFixed(1), y = (n) => (h * 0.52 + n * k).toFixed(1);
+    const end = (v) => v.toFixed(1);
+    t.path.setAttribute("d",
+      `M${end(a)} 0C${end(a)} ${end(h * 0.3)} ${x(-120)} ${y(0)} ${x(-34)} ${y(0)}` +
+      `C${x(14)} ${y(0)} ${x(40)} ${y(-13.4)} ${x(34)} ${y(-28)}` +
+      `C${x(28)} ${y(-45.5)} ${x(-28)} ${y(-45.5)} ${x(-34)} ${y(-28)}` +
+      `C${x(-40)} ${y(-10.7)} ${x(-6)} ${y(6.7)} ${x(40)} ${y(9.4)}` +
+      `C${x(130)} ${y(13.4)} ${end(b)} ${end(h * 0.72)} ${end(b)} ${h}`);
+    t.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    t.svg.removeAttribute("preserveAspectRatio");
+    t.svg.classList.add("thread--true");
+    t.length = t.path.getTotalLength() + 1;
+    t.path.style.strokeDasharray = t.length;
+  };
+
+  // A stretch starts when its top is near the foot of the window and is all
+  // out by the time the stop below it reaches the middle.
+  const reveal = () => {
+    const tall = innerHeight;
+    for (const t of threads) {
+      if (!t.length) continue;
+      const box = t.svg.getBoundingClientRect();
+      const out = still.matches ? 1 : Math.min(1, Math.max(0, (tall * 0.9 - box.top) / (tall * 0.45 + box.height)));
+      t.path.style.strokeDashoffset = (t.length * (1 - out)).toFixed(1);
+    }
+  };
+
+  let waiting = false;
+  const soon = () => {
+    if (waiting) return;
+    waiting = true;
+    requestAnimationFrame(() => { waiting = false; reveal(); });
+  };
+  const lay = () => { threads.forEach(draw); reveal(); };
+  lay();
+  addEventListener("scroll", soon, { passive: true });
+  addEventListener("resize", lay);
+  addEventListener("load", lay);
+  still.addEventListener("change", reveal);
+
+  const eyes = document.querySelector(".board .bobbin .pupils");
+  if (!eyes || !matchMedia("(pointer: fine)").matches) return;
+  addEventListener("pointermove", (e) => {
+    if (still.matches) { eyes.style.transform = ""; return; }
+    const box = eyes.ownerSVGElement.getBoundingClientRect();
+    const dx = e.clientX - (box.left + box.width / 2);
+    const dy = e.clientY - (box.top + box.height / 3);
+    const far = Math.hypot(dx, dy) || 1;
+    const reach = Math.min(1, far / 240) * 7;
+    eyes.style.transform = `translate(${(dx / far * reach).toFixed(1)}px, ${(dy / far * reach).toFixed(1)}px)`;
+  }, { passive: true });
+})();
+</script>
+</body>
+</html>

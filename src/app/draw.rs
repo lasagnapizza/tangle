@@ -48,13 +48,13 @@ impl Tangle {
         {
             let c = from.content();
             let start = self.w2s(pos2(c.max.x, c.center().y));
-            painter.line_segment([start, self.pointer], Stroke::new(2.0, ACCENT));
-            painter.circle_filled(self.pointer, 4.0, ACCENT);
+            painter.line_segment([start, self.pointer], Stroke::new(2.0, THREAD));
+            painter.circle_filled(self.pointer, 4.0, THREAD);
         }
         if let Drag::Marquee(start) = self.drag {
             let r = Rect::from_two_pos(start, self.pointer);
             painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(122, 162, 247, 22));
-            painter.rect_stroke(r, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            painter.rect_stroke(r, 2.0, Stroke::new(1.0, THREAD), StrokeKind::Inside);
         }
         if self.nodes.is_empty() {
             self.empty_state(&painter);
@@ -90,7 +90,7 @@ impl Tangle {
     }
 
     fn draw_grid(&self, painter: &egui::Painter) {
-        painter.rect_filled(self.canvas, 0.0, BG);
+        painter.rect_filled(self.canvas, 0.0, NIGHT);
         let mut step = 32.0;
         while step * self.zoom < 18.0 {
             step *= 2.0;
@@ -115,9 +115,9 @@ impl Tangle {
         let hot = self.is_selected(a.id) || self.is_selected(b.id) || self.focused == Some(a.id) || self.focused == Some(b.id);
         let color = match state {
             2 => Color32::from_rgb(160, 190, 255),
-            1 => ACCENT,
-            _ if hot => ACCENT,
-            _ => EDGE,
+            1 => THREAD,
+            _ if hot => THREAD,
+            _ => LOOSE,
         };
         let width = (2.2 * self.zoom).clamp(1.6, 3.0) + if state > 0 { 1.2 } else { 0.0 };
         if state == 2 {
@@ -146,7 +146,7 @@ impl Tangle {
         } else if !enabled {
             Color32::from_rgb(70, 76, 88)
         } else if hovered {
-            TEXT
+            CHALK
         } else {
             DIM
         };
@@ -230,19 +230,19 @@ impl Tangle {
         }
 
         let border = if focused || selected {
-            Stroke::new(2.0, ACCENT)
+            Stroke::new(2.0, THREAD)
         } else if pointed {
             Stroke::new(2.0, Color32::from_rgb(160, 190, 255))
         } else if node.frozen {
             Stroke::new(1.5, ICE.gamma_multiply(0.75))
         } else if node.is_page() {
-            Stroke::new(1.0, CARD_EDGE)
+            Stroke::new(1.0, EDGE)
         } else {
             Stroke::new(1.0, node.note_color().gamma_multiply(0.45))
         };
         painter.rect_stroke(full, radius, border, StrokeKind::Outside);
         if pointed {
-            painter.rect_stroke(full.expand(5.0), radius + 5.0, Stroke::new(3.0, ACCENT.gamma_multiply(0.35)), StrokeKind::Outside);
+            painter.rect_stroke(full.expand(5.0), radius + 5.0, Stroke::new(3.0, THREAD.gamma_multiply(0.35)), StrokeKind::Outside);
         }
 
         // Resize grip and link port, shown when they can be used.
@@ -252,7 +252,7 @@ impl Tangle {
         }
         if !node.frozen && ((selected && self.selected.len() == 1) || hover_part == Some(Part::Grip) || resizing) {
             let c = content.max - vec2(3.0, 3.0);
-            let color = if hover_part == Some(Part::Grip) || resizing { ACCENT } else { DIM };
+            let color = if hover_part == Some(Part::Grip) || resizing { THREAD } else { DIM };
             for k in [6.0, 11.0] {
                 painter.line_segment([c - vec2(k, 0.0), c - vec2(0.0, k)], Stroke::new(1.5, color));
             }
@@ -261,8 +261,8 @@ impl Tangle {
         if selected || focused || hover_part.is_some() || linking {
             let port_c = pos2(content.max.x, content.center().y);
             let port_r = (6.0 * self.zoom).clamp(4.0, 7.0);
-            let fill = if hover_part == Some(Part::Port) { ACCENT } else { CARD };
-            painter.circle(port_c, port_r, fill, Stroke::new(1.5, ACCENT));
+            let fill = if hover_part == Some(Part::Port) { THREAD } else { CARD };
+            painter.circle(port_c, port_r, fill, Stroke::new(1.5, THREAD));
         }
     }
 
@@ -321,11 +321,11 @@ impl Tangle {
             let mut job = LayoutJob::simple_singleline(
                 node.label(),
                 FontId::new(11.5, strong()),
-                if lit { TEXT } else { Color32::from_rgb(170, 176, 188) },
+                if lit { CHALK } else { Color32::from_rgb(170, 176, 188) },
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0)).max(120.0));
             let galley = painter.layout_job(job);
-            painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, TEXT);
+            painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, CHALK);
         } else {
             let mut x = header.min.x + pad;
             if let Some(f) = favicon {
@@ -339,13 +339,13 @@ impl Tangle {
             let mut job = LayoutJob::simple_singleline(
                 node.label(),
                 FontId::new(font, strong()),
-                if lit { TEXT } else { Color32::from_rgb(196, 201, 210) },
+                if lit { CHALK } else { Color32::from_rgb(196, 201, 210) },
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(10.0));
             let title = painter.layout_job(job);
             let ty = header.center().y - title.size().y / 2.0;
             let title_w = title.size().x;
-            painter.galley(pos2(x, ty), title, TEXT);
+            painter.galley(pos2(x, ty), title, CHALK);
             if avail > 40.0 {
                 painter.galley(pos2(x + title_w + pad * 0.8, header.center().y - host_galley.size().y / 2.0), host_galley, DIM);
             }
@@ -368,7 +368,7 @@ impl Tangle {
             let w = header.width() * 0.25;
             let x0 = header.min.x + (header.width() + w) * t - w;
             let bar = Rect::from_min_max(pos2(x0.max(header.min.x), content.min.y - 2.0), pos2((x0 + w).min(header.max.x), content.min.y));
-            painter.rect_filled(bar, 0.0, ACCENT);
+            painter.rect_filled(bar, 0.0, THREAD);
         }
         // The address of the link under the pointer, like a browser's status bar.
         if !node.status.is_empty() && self.hover_page == Some(node.id) && content.width() > 160.0 {
@@ -377,8 +377,8 @@ impl Tangle {
             let g = painter.layout_job(job);
             let r = Rect::from_min_size(pos2(content.min.x + 6.0, content.max.y - g.size().y - 14.0), g.size() + vec2(14.0, 8.0));
             painter.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(24, 27, 34, 238));
-            painter.rect_stroke(r, 6.0, Stroke::new(1.0, CARD_EDGE), StrokeKind::Inside);
-            painter.galley(r.min + vec2(7.0, 4.0), g, TEXT);
+            painter.rect_stroke(r, 6.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+            painter.galley(r.min + vec2(7.0, 4.0), g, CHALK);
         }
     }
 
@@ -459,14 +459,14 @@ impl Tangle {
     fn draw_minimap(&self, painter: &egui::Painter) {
         let (Some(rect), Some((wc, mc, scale))) = (self.minimap_rect(), self.minimap_map()) else { return };
         painter.rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(19, 21, 27, 235));
-        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
+        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
         let map = |p: Pos2| mc + (p - wc) * scale;
         let clip = painter.with_clip_rect(rect.shrink(2.0));
         for n in &self.nodes {
             let r = Rect::from_min_max(map(n.full().min), map(n.full().max));
             let r = if r.width() < 2.0 || r.height() < 2.0 { r.expand(1.0) } else { r };
             let fill = if self.is_selected(n.id) || self.focused == Some(n.id) {
-                ACCENT
+                THREAD
             } else if n.is_page() {
                 Color32::from_rgb(72, 80, 98)
             } else {
@@ -481,7 +481,7 @@ impl Tangle {
 
     fn empty_state(&self, painter: &egui::Painter) {
         let c = self.canvas.center();
-        painter.text(c - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "This board is empty", FontId::new(20.0, strong()), TEXT);
+        painter.text(c - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "This board is empty", FontId::new(20.0, strong()), CHALK);
         painter.text(
             c + vec2(0.0, 14.0),
             egui::Align2::CENTER_CENTER,
@@ -514,7 +514,7 @@ impl Tangle {
         let size = galley.size() + vec2(28.0, 14.0);
         let rect = Rect::from_center_size(pos2(self.canvas.center().x, self.canvas.max.y - 26.0), size);
         painter.rect_filled(rect, 999.0, Color32::from_rgba_unmultiplied(22, 25, 31, 230).gamma_multiply(fade));
-        painter.rect_stroke(rect, 999.0, Stroke::new(1.0, CARD_EDGE.gamma_multiply(fade)), StrokeKind::Inside);
+        painter.rect_stroke(rect, 999.0, Stroke::new(1.0, EDGE.gamma_multiply(fade)), StrokeKind::Inside);
         painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM.gamma_multiply(fade));
     }
 }
@@ -532,7 +532,7 @@ pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob
     };
     let heading = TextFormat {
         font_id: FontId::new(size * 1.3, strong()),
-        color: TEXT,
+        color: CHALK,
         line_height: Some(size * 1.75),
         ..Default::default()
     };
@@ -559,12 +559,6 @@ pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob
         }
     }
     job
-}
-
-/// `a` tinted toward `b` by `t`.
-pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
 /// Six arms, each with a small V near its tip: the mark of a frozen page.

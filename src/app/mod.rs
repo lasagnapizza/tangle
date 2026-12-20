@@ -15,6 +15,7 @@ mod graph;
 mod input;
 mod layout;
 mod pages;
+mod theme;
 
 use crate::browser::Shared;
 use crate::store::{self, BoardInfo, Kind, SavedNode};
@@ -23,6 +24,7 @@ use egui::{Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, TextureHandle
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use theme::*;
 
 /// Page header height in world units (one world unit is one CSS pixel of a page).
 const HEADER: f32 = 34.0;
@@ -62,33 +64,6 @@ const TEXT_SIZES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200,
 /// A card narrower than this on screen does not need a live page.
 const MIN_LIVE_WIDTH: f32 = 140.0;
 const START_URL: &str = "https://en.wikipedia.org/wiki/Graph_theory";
-
-const BG: Color32 = Color32::from_rgb(14, 16, 20);
-const DOT: Color32 = Color32::from_rgb(38, 43, 53);
-const CARD: Color32 = Color32::from_rgb(27, 30, 37);
-const CARD_EDGE: Color32 = Color32::from_rgb(48, 53, 64);
-const PANEL: Color32 = Color32::from_rgb(19, 21, 27);
-const PANEL_EDGE: Color32 = Color32::from_rgb(34, 38, 46);
-const TEXT: Color32 = Color32::from_rgb(222, 226, 233);
-const DIM: Color32 = Color32::from_rgb(128, 136, 150);
-const ACCENT: Color32 = Color32::from_rgb(122, 162, 247);
-const EDGE: Color32 = Color32::from_rgb(104, 114, 134);
-/// Frozen pages: their border and snowflake.
-const ICE: Color32 = Color32::from_rgb(150, 212, 240);
-
-const NOTE_COLORS: [(&str, Color32); 6] = [
-    ("Yellow", Color32::from_rgb(232, 197, 92)),
-    ("Green", Color32::from_rgb(120, 200, 140)),
-    ("Blue", Color32::from_rgb(122, 162, 247)),
-    ("Pink", Color32::from_rgb(240, 140, 175)),
-    ("Purple", Color32::from_rgb(180, 150, 245)),
-    ("Gray", Color32::from_rgb(150, 158, 175)),
-];
-
-/// The font family for titles and headings.
-fn strong() -> egui::FontFamily {
-    egui::FontFamily::Name("strong".into())
-}
 
 struct Node {
     id: u64,
@@ -744,70 +719,6 @@ fn open_external(target: &str) {
     if let Err(e) = cmd {
         eprintln!("tangle: could not open {target}: {e}");
     }
-}
-
-/// Dark theme, and the system UI font when one is found (egui's own otherwise).
-fn setup_style(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = PANEL;
-    visuals.window_fill = Color32::from_rgb(24, 27, 34);
-    visuals.window_stroke = egui::Stroke::new(1.0, CARD_EDGE);
-    visuals.extreme_bg_color = Color32::from_rgb(12, 13, 17);
-    visuals.selection.bg_fill = Color32::from_rgb(52, 74, 122);
-    visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    visuals.hyperlink_color = ACCENT;
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 34, 42);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 45, 56);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(48, 54, 66);
-    visuals.window_corner_radius = egui::CornerRadius::same(10);
-    visuals.menu_corner_radius = egui::CornerRadius::same(8);
-    ctx.set_visuals(visuals);
-    ctx.global_style_mut(|s| {
-        s.spacing.button_padding = vec2(9.0, 5.0);
-        s.spacing.item_spacing = vec2(8.0, 6.0);
-    });
-
-    let mut fonts = egui::FontDefinitions::default();
-    let read = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
-    let regular = read(&[
-        "/usr/share/fonts/inter/Inter-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-    ]);
-    let medium = read(&[
-        "/usr/share/fonts/inter/Inter-SemiBold.ttf",
-        "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
-        "/usr/share/fonts/noto/NotoSans-Medium.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
-        "/usr/share/fonts/google-noto/NotoSans-Medium.ttf",
-        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "C:\\Windows\\Fonts\\seguisb.ttf",
-    ]);
-    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(data) = regular {
-        fonts.font_data.insert("ui".into(), Arc::new(egui::FontData::from_owned(data)));
-        if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            f.insert(0, "ui".into());
-        }
-    }
-    let mut strong_family = fallback.clone();
-    if let Some(data) = medium {
-        fonts.font_data.insert("ui-strong".into(), Arc::new(egui::FontData::from_owned(data)));
-        strong_family.insert(0, "ui-strong".into());
-    } else if fonts.font_data.contains_key("ui") {
-        strong_family.insert(0, "ui".into());
-    }
-    fonts.families.insert(strong(), strong_family);
-    ctx.set_fonts(fonts);
 }
 
 impl eframe::App for Tangle {

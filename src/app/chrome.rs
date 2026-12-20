@@ -12,7 +12,7 @@ impl Tangle {
         let frame = egui::Frame::new()
             .fill(PANEL)
             .inner_margin(egui::Margin::symmetric(10, 7))
-            .stroke(Stroke::new(1.0, PANEL_EDGE));
+            .stroke(Stroke::new(1.0, EDGE));
         let resp = egui::Panel::top("toolbar").frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let r = icon_button(ui, self.show_sidebar, |p, r, c| {
@@ -24,7 +24,7 @@ impl Tangle {
                     self.actions.push(Action::ToggleSidebar);
                 }
                 if !self.show_sidebar {
-                    ui.label(RichText::new("tangle").font(FontId::new(15.5, strong())).color(TEXT));
+                    ui.label(RichText::new("tangle").font(FontId::new(15.5, strong())).color(CHALK));
                 }
                 ui.add_space(4.0);
 
@@ -137,12 +137,12 @@ impl Tangle {
         let frame = egui::Frame::new()
             .fill(PANEL)
             .inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 10 })
-            .stroke(Stroke::new(1.0, PANEL_EDGE));
+            .stroke(Stroke::new(1.0, EDGE));
         self.outline_hover = None;
         let resp = egui::Panel::left("sidebar").exact_size(250.0).resizable(false).frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("tangle").font(FontId::new(17.0, strong())).color(TEXT));
+                ui.label(RichText::new("tangle").font(FontId::new(17.0, strong())).color(CHALK));
             });
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -203,7 +203,7 @@ impl Tangle {
             let cards = if current { self.nodes.len() } else { b.cards };
             let name = if current { self.board_name.clone() } else { b.name.clone() };
             let resp = list_row(ui, current, 0.0, |p, r, _| {
-                let c = if current { ACCENT } else { DIM };
+                let c = if current { THREAD } else { DIM };
                 let r = Rect::from_center_size(pos2(r.min.x + 9.0, r.center().y), vec2(11.0, 11.0));
                 p.rect_stroke(r, 2.5, Stroke::new(1.4, c), StrokeKind::Inside);
                 p.line_segment([pos2(r.min.x, r.center().y), pos2(r.max.x, r.center().y)], Stroke::new(1.0, c));
@@ -380,7 +380,7 @@ impl Tangle {
                                             let resp = resp.on_hover_text(*name);
                                             ui.painter().circle_filled(r.center(), 8.0, *c);
                                             if i as u8 == current || resp.hovered() {
-                                                ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.5, TEXT));
+                                                ui.painter().circle_stroke(r.center(), 10.5, Stroke::new(1.5, CHALK));
                                             }
                                             if resp.clicked() {
                                                 pick = Some((id, i as u8));
@@ -537,10 +537,10 @@ impl Tangle {
                             .inner_margin(egui::Margin::symmetric(14, 8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&t.text).color(TEXT));
+                                    ui.label(RichText::new(&t.text).color(CHALK));
                                     if let Some((label, action)) = &t.action {
                                         ui.add_space(6.0);
-                                        if ui.add(egui::Button::new(RichText::new(label).color(ACCENT).strong()).frame(false)).clicked() {
+                                        if ui.add(egui::Button::new(RichText::new(label).color(THREAD).strong()).frame(false)).clicked() {
                                             run = Some((i, action.clone()));
                                         }
                                     }
@@ -812,7 +812,7 @@ impl Tangle {
         let mut reset_sizes = false;
         let modal = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new("Settings").font(FontId::new(18.0, strong())).color(TEXT));
+            ui.label(RichText::new("Settings").font(FontId::new(18.0, strong())).color(CHALK));
             ui.add_space(10.0);
             egui::Grid::new("settings-grid").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
                 ui.label("Search with");
@@ -910,13 +910,13 @@ impl Tangle {
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop-hint")));
         painter.rect_filled(self.canvas, 0.0, Color32::from_black_alpha(120));
-        painter.rect_stroke(self.canvas.shrink(10.0), 12.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        painter.rect_stroke(self.canvas.shrink(10.0), 12.0, Stroke::new(2.0, THREAD), StrokeKind::Inside);
         painter.text(
             self.canvas.center(),
             Align2::CENTER_CENTER,
             "Drop to open as cards",
             FontId::new(22.0, strong()),
-            TEXT,
+            CHALK,
         );
     }
 
@@ -930,7 +930,7 @@ impl Tangle {
         let mut answer = None;
         let modal = egui::Modal::new(Id::unique("confirm-delete")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new(format!("Delete \u{201c}{}\u{201d}?", info.name)).font(FontId::new(17.0, strong())).color(TEXT));
+            ui.label(RichText::new(format!("Delete \u{201c}{}\u{201d}?", info.name)).font(FontId::new(17.0, strong())).color(CHALK));
             ui.add_space(6.0);
             let what = match cards {
                 0 => "The board is empty.".to_string(),
@@ -991,7 +991,7 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
         p.rect_filled(rect, 7.0, Color32::from_rgb(32, 36, 45));
     }
     let icon = Rect::from_center_size(pos2(rect.min.x + 20.0, rect.center().y), vec2(16.0, 16.0));
-    let c = if selected { TEXT } else { DIM };
+    let c = if selected { CHALK } else { DIM };
     match &e.icon {
         EntryIcon::Page(Some(t)) => {
             p.image(*t, icon, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -1017,10 +1017,10 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     }
     let detail = p.layout_no_wrap(e.detail.clone(), FontId::proportional(12.5), DIM);
     let label_w = rect.width() - 52.0 - detail.size().x - 20.0;
-    let mut job = egui::text::LayoutJob::simple_singleline(e.label.clone(), FontId::proportional(14.5), if selected { TEXT } else { Color32::from_rgb(200, 205, 214) });
+    let mut job = egui::text::LayoutJob::simple_singleline(e.label.clone(), FontId::proportional(14.5), if selected { CHALK } else { Color32::from_rgb(200, 205, 214) });
     job.wrap = egui::text::TextWrapping::truncate_at_width(label_w.max(40.0));
     let label = p.layout_job(job);
-    p.galley(pos2(rect.min.x + 40.0, rect.center().y - label.size().y / 2.0), label, TEXT);
+    p.galley(pos2(rect.min.x + 40.0, rect.center().y - label.size().y / 2.0), label, CHALK);
     p.galley(pos2(rect.max.x - 12.0 - detail.size().x, rect.center().y - detail.size().y / 2.0), detail, DIM);
     resp
 }
@@ -1048,11 +1048,11 @@ fn list_row(
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_string(),
         FontId::proportional(13.5),
-        if lit { TEXT } else { Color32::from_rgb(196, 201, 210) },
+        if lit { CHALK } else { Color32::from_rgb(196, 201, 210) },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(20.0));
     let g = p.layout_job(job);
-    p.galley(pos2(inner.min.x + 24.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    p.galley(pos2(inner.min.x + 24.0, rect.center().y - g.size().y / 2.0), g, CHALK);
     p.galley(pos2(rect.max.x - 8.0 - right_g.size().x, rect.center().y - right_g.size().y / 2.0), right_g, DIM);
     resp
 }
@@ -1083,7 +1083,7 @@ fn icon_button(ui: &mut egui::Ui, on: bool, paint: impl FnOnce(&egui::Painter, R
     if resp.hovered() || on {
         p.rect_filled(rect, 6.0, if resp.hovered() { Color32::from_rgb(40, 45, 56) } else { Color32::from_rgb(32, 36, 45) });
     }
-    paint(p, rect, if resp.hovered() || on { TEXT } else { DIM });
+    paint(p, rect, if resp.hovered() || on { CHALK } else { DIM });
     resp
 }
 

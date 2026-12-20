@@ -4,8 +4,6 @@ use super::*;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{CornerRadius, FontId, Stroke, StrokeKind};
 
-const NOTE_TEXT: Color32 = Color32::from_rgb(208, 213, 222);
-
 impl Tangle {
     /// Paints everything on the canvas and runs the note editor.
     pub(super) fn paint(&mut self, ui: &mut egui::Ui, now: f64) {
@@ -238,7 +236,7 @@ impl Tangle {
         } else if node.is_page() {
             Stroke::new(1.0, EDGE)
         } else {
-            Stroke::new(1.0, node.note_color().gamma_multiply(0.45))
+            Stroke::new(1.0, mix(node.note_color(), NIGHT, 0.3))
         };
         painter.rect_stroke(full, radius, border, StrokeKind::Outside);
         if pointed {
@@ -383,11 +381,8 @@ impl Tangle {
     }
 
     fn draw_note(&self, painter: &egui::Painter, node: &Node, full: Rect, radius: f32) {
-        let color = node.note_color();
-        painter.rect_filled(full, radius, mix(CARD, color, 0.14));
-        // A strip of the note's color along the top.
-        let strip = Rect::from_min_size(full.min, vec2(full.width(), (5.0 * self.zoom).clamp(2.0, 5.0)));
-        painter.rect_filled(strip, CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, color);
+        // A note is one yarn colour, solid, with dark ink on it.
+        painter.rect_filled(full, radius, node.note_color());
         if self.editing == Some(node.id) {
             return;
         }
@@ -400,14 +395,14 @@ impl Tangle {
             for i in 0..lines {
                 let y = inner.min.y + i as f32 * 26.0 * self.zoom + 4.0 * self.zoom;
                 let w = inner.width() * if i == 0 { 0.6 } else { 0.9 };
-                painter.line_segment([pos2(inner.min.x, y), pos2(inner.min.x + w, y)], Stroke::new((4.0 * self.zoom).max(1.0), color.gamma_multiply(0.4)));
+                painter.line_segment([pos2(inner.min.x, y), pos2(inner.min.x + w, y)], Stroke::new((4.0 * self.zoom).max(1.0), NOTE_INK.gamma_multiply(0.35)));
             }
             return;
         }
         let text = if node.text.trim().is_empty() { "Empty note" } else { node.text.as_str() };
         let job = note_job(text, size, inner.width(), false);
         let galley = painter.layout_job(job);
-        painter.with_clip_rect(inner.expand(2.0).intersect(self.canvas)).galley(inner.min, galley, NOTE_TEXT);
+        painter.with_clip_rect(inner.expand(2.0).intersect(self.canvas)).galley(inner.min, galley, NOTE_INK);
     }
 
     /// The text field over the note being edited. It covers the whole note, so a
@@ -425,12 +420,16 @@ impl Tangle {
         let margin = pad.round().clamp(0.0, 120.0) as i8;
         let output = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                // Ink on yarn: the caret and the selection are dark here.
+                let v = ui.visuals_mut();
+                v.text_cursor.stroke.color = NOTE_INK;
+                v.selection.bg_fill = NOTE_INK.gamma_multiply(0.22);
                 egui::TextEdit::multiline(&mut text)
                     .id(Id::unique(("note-edit", id)))
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(margin)))
                     .desired_width(rect.width())
                     .min_size(rect.size())
-                    .hint_text(egui::RichText::new("Write something\u{2026}").size(size).color(DIM))
+                    .hint_text(egui::RichText::new("Write something\u{2026}").size(size).color(NOTE_INK.gamma_multiply(0.5)))
                     .layouter(&mut layouter)
                     .show(ui)
             })
@@ -526,17 +525,17 @@ pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob
     job.wrap.max_width = wrap;
     let body = TextFormat {
         font_id: FontId::proportional(size),
-        color: NOTE_TEXT,
+        color: NOTE_INK,
         line_height: Some(size * 1.42),
         ..Default::default()
     };
     let heading = TextFormat {
-        font_id: FontId::new(size * 1.3, strong()),
-        color: CHALK,
+        font_id: FontId::new(size * 1.3, display()),
+        color: NOTE_INK,
         line_height: Some(size * 1.75),
         ..Default::default()
     };
-    let marker = |f: &TextFormat| TextFormat { color: DIM, ..f.clone() };
+    let marker = |f: &TextFormat| TextFormat { color: NOTE_INK.gamma_multiply(0.45), ..f.clone() };
     let lines: Vec<&str> = text.split('\n').collect();
     for (i, line) in lines.iter().enumerate() {
         if let Some(rest) = line.strip_prefix("# ") {

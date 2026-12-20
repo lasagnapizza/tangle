@@ -49,13 +49,16 @@ impl Tangle {
                 } else {
                     "Search or type an address"
                 };
-                let width = (ui.available_width() - 504.0).clamp(220.0, 640.0);
+                let width = (ui.available_width() - 640.0).clamp(220.0, 640.0);
                 let edit = egui::TextEdit::singleline(&mut self.url_text)
                     .id(self.url_bar)
                     .hint_text(hint)
                     .desired_width(width)
                     .margin(egui::Margin::symmetric(10, 6));
                 let resp = ui.add(edit);
+                // An input is found by its outline: Loose at rest, Thread while you type in it.
+                let outline = if resp.has_focus() { Stroke::new(1.5, THREAD) } else { Stroke::new(1.0, LOOSE) };
+                ui.painter().rect_stroke(resp.rect, 10.0, outline, StrokeKind::Inside);
                 if self.want_url_focus {
                     self.want_url_focus = false;
                     resp.request_focus();
@@ -86,8 +89,10 @@ impl Tangle {
                 if ui.button("+ Note").on_hover_text("Add a note  (N, or double-click the canvas)").clicked() {
                     self.actions.push(Action::NewNote(None));
                 }
+                // On, it is the one Thread button in the toolbar.
+                let (ink, fill) = if self.branch_all { (NIGHT, THREAD) } else { (SOFT, Color32::TRANSPARENT) };
                 if ui
-                    .selectable_label(self.branch_all, "Branch every link")
+                    .add(egui::Button::new(RichText::new("Branch every link").color(ink)).fill(fill))
                     .on_hover_text("Every link you click opens as a new linked card.\nOff: only Ctrl-click, middle-click or the menu branch.")
                     .clicked()
                 {
@@ -530,17 +535,23 @@ impl Tangle {
                         let fade = ((life(t) - age) / 0.4).clamp(0.0, 1.0) as f32;
                         ui.set_opacity(fade);
                         let resp = egui::Frame::new()
-                            .fill(Color32::from_rgb(30, 34, 43))
-                            .stroke(Stroke::new(1.0, Color32::from_rgb(52, 58, 72)))
-                            .corner_radius(9.0)
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.5, EDGE))
+                            .corner_radius(20.0)
                             .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(90) })
-                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .inner_margin(egui::Margin { left: 18, right: 8, top: 6, bottom: 6 })
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(&t.text).color(CHALK));
+                                    if t.action.is_none() {
+                                        ui.add_space(4.0);
+                                    }
                                     if let Some((label, action)) = &t.action {
                                         ui.add_space(6.0);
-                                        if ui.add(egui::Button::new(RichText::new(label).color(THREAD).strong()).frame(false)).clicked() {
+                                        let offer = egui::Button::new(RichText::new(label).color(NIGHT).font(FontId::new(13.5, display())))
+                                            .fill(THREAD)
+                                            .corner_radius(99.0);
+                                        if ui.add(offer).clicked() {
                                             run = Some((i, action.clone()));
                                         }
                                     }
@@ -735,8 +746,8 @@ impl Tangle {
             .frame(
                 egui::Frame::popup(&ctx.global_style())
                     .inner_margin(egui::Margin::same(8))
-                    .corner_radius(12.0)
-                    .fill(Color32::from_rgb(24, 27, 34)),
+                    .corner_radius(16.0)
+                    .fill(PANEL),
             )
             .show(ctx, |ui| {
                 ui.set_width(600.0);
@@ -812,7 +823,7 @@ impl Tangle {
         let mut reset_sizes = false;
         let modal = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new("Settings").font(FontId::new(18.0, strong())).color(CHALK));
+            ui.label(RichText::new("Settings").font(FontId::new(20.0, display())).color(CHALK));
             ui.add_space(10.0);
             egui::Grid::new("settings-grid").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
                 ui.label("Search with");
@@ -915,7 +926,7 @@ impl Tangle {
             self.canvas.center(),
             Align2::CENTER_CENTER,
             "Drop to open as cards",
-            FontId::new(22.0, strong()),
+            FontId::new(24.0, display()),
             CHALK,
         );
     }
@@ -930,7 +941,7 @@ impl Tangle {
         let mut answer = None;
         let modal = egui::Modal::new(Id::unique("confirm-delete")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new(format!("Delete \u{201c}{}\u{201d}?", info.name)).font(FontId::new(17.0, strong())).color(CHALK));
+            ui.label(RichText::new(format!("Delete \u{201c}{}\u{201d}?", info.name)).font(FontId::new(19.0, display())).color(CHALK));
             ui.add_space(6.0);
             let what = match cards {
                 0 => "The board is empty.".to_string(),
@@ -940,8 +951,7 @@ impl Tangle {
             ui.label(RichText::new(what).color(DIM));
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let delete = egui::Button::new(RichText::new("Delete board").color(Color32::WHITE))
-                    .fill(Color32::from_rgb(170, 60, 64));
+                let delete = egui::Button::new(RichText::new("Delete board").color(CHALK)).fill(EMBER);
                 if ui.add(delete).clicked() {
                     answer = Some(true);
                 }
@@ -986,9 +996,9 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, 7.0, Color32::from_rgb(40, 48, 66));
+        p.rect_filled(rect, 9.0, ROW);
     } else if resp.hovered() {
-        p.rect_filled(rect, 7.0, Color32::from_rgb(32, 36, 45));
+        p.rect_filled(rect, 9.0, HOVER);
     }
     let icon = Rect::from_center_size(pos2(rect.min.x + 20.0, rect.center().y), vec2(16.0, 16.0));
     let c = if selected { CHALK } else { DIM };
@@ -1017,7 +1027,7 @@ fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
     }
     let detail = p.layout_no_wrap(e.detail.clone(), FontId::proportional(12.5), DIM);
     let label_w = rect.width() - 52.0 - detail.size().x - 20.0;
-    let mut job = egui::text::LayoutJob::simple_singleline(e.label.clone(), FontId::proportional(14.5), if selected { CHALK } else { Color32::from_rgb(200, 205, 214) });
+    let mut job = egui::text::LayoutJob::simple_singleline(e.label.clone(), FontId::proportional(14.5), if selected { CHALK } else { SOFT });
     job.wrap = egui::text::TextWrapping::truncate_at_width(label_w.max(40.0));
     let label = p.layout_job(job);
     p.galley(pos2(rect.min.x + 40.0, rect.center().y - label.size().y / 2.0), label, CHALK);
@@ -1037,9 +1047,9 @@ fn list_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
     if lit {
-        p.rect_filled(rect, 6.0, Color32::from_rgb(36, 43, 58));
+        p.rect_filled(rect, 9.0, ROW);
     } else if resp.hovered() {
-        p.rect_filled(rect, 6.0, Color32::from_rgb(30, 34, 42));
+        p.rect_filled(rect, 9.0, HOVER);
     }
     let inner = Rect::from_min_max(pos2(rect.min.x + 4.0 + indent, rect.min.y), rect.max);
     icon(p, inner, DIM);
@@ -1048,7 +1058,7 @@ fn list_row(
     let mut job = egui::text::LayoutJob::simple_singleline(
         label.to_string(),
         FontId::proportional(13.5),
-        if lit { CHALK } else { Color32::from_rgb(196, 201, 210) },
+        if lit { CHALK } else { SOFT },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(20.0));
     let g = p.layout_job(job);
@@ -1089,7 +1099,7 @@ fn icon_button(ui: &mut egui::Ui, on: bool, paint: impl FnOnce(&egui::Painter, R
     let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() || on {
-        p.rect_filled(rect, 6.0, if resp.hovered() { Color32::from_rgb(40, 45, 56) } else { Color32::from_rgb(32, 36, 45) });
+        p.rect_filled(rect, 9.0, if resp.hovered() { EDGE } else { ROW });
     }
     paint(p, rect, if resp.hovered() || on { CHALK } else { DIM });
     resp

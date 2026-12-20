@@ -1,0 +1,52 @@
+/* Tangle Browser brand values. BRAND.md says what each one is for. */
+:root {
+  /* Surfaces, darkest first */
+  --deep: #0f1123;   /* wells and inputs */
+  --night: #15172b;  /* the canvas, the page */
+  --panel: #1d2040;  /* toolbar, sidebar, menus */
+  --card: #23274a;   /* card headers */
+  --edge: #343968;   /* borders: decoration only */
+  --dot: #2b2f58;    /* the dotted grid */
+
+  /* Text and lines */
+  --chalk: #f6f1e7;  /* text on Night */
+  --soft: #d9d6ea;   /* long paragraphs on Night */
+  --dim: #a9adcb;    /* quiet text */
+  --loose: #6f74a8;  /* a thread you are not on, an outline that has to be found */
+
+  /* The brand */
+  --thread: #ff5a4a; /* main buttons, the thread you are on, focus */
+
+  /* Yarn: notes and other threads */
+  --sun: #ffc94a;
+  --mint: #4fd8b0;
+  --sky: #62b8ff;
+  --pink: #ff8fc0;
+  --lilac: #b8a4ff;
+  --fog: #a9adcb;
+
+  /* Signals */
+  --ice: #9bdcf5;    /* frozen pages */
+  --ember: #c92d42;  /* delete, with Chalk text */
+
+  /* Type */
+  --font-display: "Fredoka", "Arial Rounded MT Bold", system-ui, sans-serif;
+  --font-text: "Nunito", "Trebuchet MS", system-ui, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  /* Shape */
+  --radius-card: 13px;
+  --radius-panel: 24px;
+  --radius-pill: 999px;
+  --thread-width: 4px;
+  --dot-step: 28px;
+}
+
+/* The canvas: Night with a dotted grid. */
+.tangle-canvas {
+  background-color: var(--night);
+  background-image: radial-gradient(var(--dot) 1.5px, transparent 1.7px);
+  background-size: var(--dot-step) var(--dot-step);
+  color: var(--chalk);
+  font-family: var(--font-text);
+}

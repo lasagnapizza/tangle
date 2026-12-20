@@ -1,10 +1,19 @@
-# tangle
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/lockup.svg">
+  <img src="brand/lockup-light.svg" alt="Tangle Browser" width="420">
+</picture>
 
-A browser where websites are cards on a zoomable canvas. Ctrl-click a link and
-the page opens as a new card, linked to the one it came from, and the view
-follows you there. A browsing session turns into a map you can pan around,
-rearrange, write notes on and come back to, and any page can fill the window
-when you want to read it like in a normal browser.
+# Tangle Browser
+
+The browser that knows how you got here.
+
+Every page is a card on a zoomable canvas. Ctrl-click a link and the page opens
+as a new card, tied to the one it came from, and the view follows you there. A
+browsing session turns into a map you can pan around, rearrange, write notes on
+and come back to, and any page can fill the window when you want to read it
+like in a normal browser.
+
+The command, the data folder and the settings are all still called `tangle`.
 
 Rust, with no Electron and no JavaScript shell: egui draws the canvas and
 Chromium (CEF, through the [`cef`](https://github.com/tauri-apps/cef-rs) crate)
@@ -28,10 +37,10 @@ Then, on Linux:
 
 `install.sh` builds a release binary and copies it, with the CEF runtime, into
 `~/.local/lib/tangle`. It links `~/.local/bin/tangle` and adds an app-menu
-entry and an icon. CEF's library ships with debug info. The installer strips
+entry and an icon, both named Tangle Browser. CEF's library ships with debug info. The installer strips
 it, so the install is about 400 MB instead of 1.6 GB. Run it again to update.
 `PREFIX=/somewhere ./install.sh` installs under another prefix. The app-menu
-entry also offers tangle under "Open with" for web pages and links.
+entry also offers Tangle Browser under "Open with" for web pages and links.
 
 To run from the source tree instead:
 
@@ -46,7 +55,7 @@ Boards are separate canvases, listed in the sidebar with an outline of the
 current board's cards. Cards are either pages or notes. Ctrl+K finds any card
 on any board, any board, or a command.
 
-tangle runs once per profile. Starting it again (from the menu, or as
+Tangle runs once per profile. Starting it again (from the menu, or as
 `tangle <address or file>`) brings the open window forward and opens what was
 given there.
 
@@ -64,7 +73,7 @@ given there.
 | Change a site's text size | Right-click a page: "Text size", or Ctrl+K "Larger text" / "Smaller text" |
 | See where a link goes | Point at it: its address shows at the bottom of the card |
 | Open files | Drop them on the canvas, or pass them to `tangle` |
-| Write a note | Double-click empty canvas, press N, or "+ Note". `# ` makes a heading and `- ` a bullet. Click outside to finish. Right-click a note to recolor it. |
+| Write a note | Double-click empty canvas, press N, or "+ Note". `# ` makes a heading and `- ` a bullet. Click outside to finish. Right-click a note for one of six colours. |
 | Edit a note | Double-click it, or select it and press Enter |
 | Select | Click a card. Shift-click adds to the selection. Shift-drag on empty canvas draws a box. Ctrl+A selects all. |
 | Move | Drag a card's header (a note can be dragged anywhere). The whole selection moves together. |
@@ -130,8 +139,10 @@ Code:
 - `src/store.rs`: saving
 - `src/keys.rs`: key codes
 - `src/wheel.rs`: scroll events as the OS reports them, to Chromium
-- `src/icon.rs`: the app icon, drawn in code
+- `src/mark.rs`: the mark, a thread that loops twice, as a curve
+- `src/icon.rs`: the app icon, the mark on a card, drawn in code
 - `src/app/`: the app
+  - `theme.rs`: the brand's colours and fonts, and egui's style
   - `mod.rs`: state and the frame loop
   - `graph.rs`: cards, links, undo, boards, actions
   - `input.rs`: pointer and keys
@@ -141,6 +152,13 @@ Code:
   - `pages.rs`: syncing with CEF and the live-page budget
   - `camera.rs`: pan, zoom and flights (long trips pull back mid-way, after van Wijk and Nuij)
   - `follow.rs`: reading mode, following links, back across cards
+
+## Brand
+
+`BRAND.md` is the guide: the name, the mark, Bobbin the mascot, colours, type
+and voice. `brand/` has the logo files and `brand/make.py` draws them again.
+Fredoka and Nunito ship inside the app, from `assets/fonts`, each under the SIL
+Open Font License beside it.
 
 ## Status
 
@@ -168,6 +186,9 @@ keyboard input:
   a page too small to read, and quitting in reading mode
 - page scrolling against the system Chromium on the same screen: a wheel
   notch scrolls 120 px, eased by Chromium the same way
+- the brand: the welcome board, the palette, Settings, an empty board, a note
+  being written, a toast, the note and board menus, the delete dialog, a
+  frozen page, and the icon from 256 down to 16 pixels
 
 An earlier build also ran on a Wayland desktop with Vulkan.
 

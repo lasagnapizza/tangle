@@ -24,7 +24,7 @@ impl Tangle {
                     self.actions.push(Action::ToggleSidebar);
                 }
                 if !self.show_sidebar {
-                    ui.label(RichText::new("tangle").font(FontId::new(15.5, strong())).color(CHALK));
+                    brand(ui, 16.0);
                 }
                 ui.add_space(4.0);
 
@@ -142,7 +142,7 @@ impl Tangle {
         let resp = egui::Panel::left("sidebar").exact_size(250.0).resizable(false).frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("tangle").font(FontId::new(17.0, strong())).color(CHALK));
+                brand(ui, 21.0);
             });
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1074,6 +1074,14 @@ fn text_size_row(ui: &mut egui::Ui, id: u64, pct: u16, out: &mut Vec<Action>) {
             out.push(Action::TextSize(id, 1));
         }
     });
+}
+
+/// The mark and the name, as in the logo. `size` is the size of the letters.
+fn brand(ui: &mut egui::Ui, size: f32) {
+    let width = size * 2.1;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.6), Sense::hover());
+    super::draw::bobbin(ui.painter(), rect.center(), width, [0.18, 0.0]);
+    ui.label(RichText::new("tangle").font(FontId::new(size, wordmark())).color(CHALK));
 }
 
 /// A small square button with a painted icon.

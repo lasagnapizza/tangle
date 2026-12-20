@@ -2,6 +2,7 @@ mod app;
 mod browser;
 mod icon;
 mod keys;
+mod mark;
 mod store;
 mod wheel;
 

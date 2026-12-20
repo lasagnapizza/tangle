@@ -2,8 +2,8 @@
 
 The look, the mascot and the voice of Tangle Browser. The files are in `brand/`.
 
-**Status:** the app wears it. There is no landing page yet: "On the landing
-page" below is its design.
+**Status:** the app wears it, and the landing page is built in `site/`. It
+still needs the repository address and the licence.
 
 ## Name
 
@@ -224,10 +224,10 @@ Undo. It does not say the thread stays.
 
 ## On the landing page
 
-Not built yet. The design is one page, and the page is a board: Night with the
-dotted grid from top to bottom, and one thread that runs the whole way down,
-looping between the parts. It tells one night's rabbit hole, with a time on
-every stop.
+It is in `site/`: one static page, with no build step and nothing loaded from
+anywhere else. The page is a board: Night with the dotted grid from top to
+bottom, and one thread that runs the whole way down, looping between the
+parts. It tells one night's rabbit hole, with a time on every stop.
 
 1. **The lead.** The line, two sentences on what it is, the button (Get
    Tangle), and a small board that grows: three pages, two links, a note and
@@ -240,7 +240,7 @@ every stop.
 4. **11:19 pm. Then one link.** The keys, drawn as keys: Ctrl and click, middle
    click, Alt and left.
 5. **12:02 am. You have a thought.** Drawn as a Sun note, written the way notes
-   are written, with the six colours.
+   are written. The six colour dots work: pick one and the note takes it.
 6. **12:41 am. You find a keeper.** Drawn as a frozen card, with frost. Below
    it, Bobbin dozing: pages that are not looked at go to sleep.
 7. **1:30 am. By now it is a mess.** A tangled little board and one button,
@@ -255,7 +255,20 @@ every stop.
 11. Bobbin winking, a line inviting issues and pull requests, and the licence.
 
 Each stop is drawn as the thing it describes, so no two parts share a layout.
-One action on the page, repeated: Get Tangle. The moving parts work without a
-script, and nothing moves for a reader who asks for reduced motion.
+One action on the page, repeated: Get Tangle.
 
-Still to fill in: the repository address and the licence.
+- The parts you can play with (the board that grows, the note's colours, the
+  tree) are hidden checkboxes and radio buttons with labels. They need no
+  script and work from the keyboard.
+- The one script on the page does two things. It draws each stretch of thread
+  to the page's real width and lets it out along its own length as you scroll
+  to it, the way a thread is pulled. And it makes Bobbin's eyes follow the
+  pointer. Without the script the thread is simply there, whole.
+- Where the browser can, each stop arrives as you scroll to it. Nothing moves
+  for a reader who asks for reduced motion.
+- `site/lockup.svg` and `site/favicon.svg` are copies of `brand/lockup.svg` and
+  `brand/icon.svg`. The two fonts in `site/fonts` are the brand's, cut down to
+  Latin letters. `site/og.png` is the picture a shared link shows.
+
+Still to fill in, both marked `class="todo"` in `site/index.html`: the
+repository address and the licence.

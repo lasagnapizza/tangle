@@ -160,6 +160,15 @@ and voice. `brand/` has the logo files and `brand/make.py` draws them again.
 Fredoka and Nunito ship inside the app, from `assets/fonts`, each under the SIL
 Open Font License beside it.
 
+## Landing page
+
+`site/` is the landing page: one static page with its own fonts, no build step
+and nothing loaded from elsewhere. To look at it:
+
+```sh
+python3 -m http.server -d site 8000   # then open http://localhost:8000
+```
+
 ## Status
 
 Checked on Linux (Arch) on an Xvfb virtual screen, with scripted mouse and

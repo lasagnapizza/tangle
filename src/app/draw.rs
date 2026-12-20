@@ -480,11 +480,15 @@ impl Tangle {
         clip.rect_stroke(view, 2.0, Stroke::new(1.2, CHALK.gamma_multiply(0.7)), StrokeKind::Inside);
     }
 
+    /// An empty board: Bobbin, looking at the toolbar where a page starts.
     fn empty_state(&self, painter: &egui::Painter) {
         let c = self.canvas.center();
-        painter.text(c - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "This board is empty", FontId::new(20.0, strong()), CHALK);
+        bobbin(painter, c - vec2(0.0, 74.0), 170.0, [0.06, -0.2]);
+        for (line, y) in [("Nothing here yet.", 12.0), ("Pull a thread.", 44.0)] {
+            painter.text(c + vec2(0.0, y), egui::Align2::CENTER_CENTER, line, FontId::new(26.0, display()), CHALK);
+        }
         painter.text(
-            c + vec2(0.0, 14.0),
+            c + vec2(0.0, 88.0),
             egui::Align2::CENTER_CENTER,
             "Ctrl+T opens a page. Double-click anywhere for a note.",
             FontId::proportional(14.0),
@@ -572,5 +576,23 @@ pub(super) fn snowflake(painter: &egui::Painter, center: Pos2, radius: f32, stro
         for side in [-0.8f32, 0.8] {
             painter.line_segment([fork, fork + dir(a + side) * radius * 0.35], stroke);
         }
+    }
+}
+
+/// Bobbin: the mark with its two pupils, `width` wide and centred on `center`.
+/// `look` moves the pupils, in loop units: [0.18, 0.0] looks to the right.
+pub(super) fn bobbin(painter: &egui::Painter, center: Pos2, width: f32, look: [f32; 2]) {
+    let mark = crate::mark::WIDE.mark(64);
+    let origin = center - vec2(width, width * mark.height) / 2.0;
+    let at = |p: [f32; 2]| origin + vec2(p[0], p[1]) * width;
+    let stroke = Stroke::new(width * 9.0 / 160.0, THREAD);
+    let line: Vec<Pos2> = mark.line.iter().map(|p| at(*p)).collect();
+    // The line's own ends are cut square. A thread's are round.
+    for end in [line[0], line[line.len() - 1]] {
+        painter.circle_filled(end, stroke.width / 2.0, THREAD);
+    }
+    painter.add(egui::Shape::line(line, stroke));
+    for (c, r) in mark.pupils(look) {
+        painter.circle_filled(at(c), r * width, CHALK);
     }
 }

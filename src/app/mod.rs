@@ -816,7 +816,7 @@ impl eframe::App for Tangle {
             self.actions.push(Action::OpenFiles(dropped, self.s2w(at)));
         }
 
-        let title = format!("{} - tangle", self.board_name);
+        let title = format!("{} - Tangle Browser", self.board_name);
         if title != self.title_sent {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title_sent = title;

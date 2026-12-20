@@ -1027,7 +1027,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 [0.0, 0.0],
                 330.0,
                 0,
-                "# Welcome to tangle\n\nEvery page is a card on this canvas. Ctrl-click a link and it opens as a new card, linked to the page it came from, and the view follows you there. Middle-click opens it beside, for later.\n\nYour trail stays on the board, so you can pick it up later.",
+                "# Welcome to Tangle Browser\n\nEvery page is a card on this canvas. Ctrl-click a link and it opens as a new card, tied to the page it came from, and the view follows you there. Middle-click opens it beside, for later.\n\nYour trail stays on the board, so you can pick up the thread later.",
             ),
             SavedNode {
                 id: 2,

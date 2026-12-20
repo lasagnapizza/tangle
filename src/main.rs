@@ -83,7 +83,7 @@ fn main() -> ExitCode {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("tangle")
+            .with_title("Tangle Browser")
             .with_app_id("tangle")
             .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(128), width: 128, height: 128 }))
             .with_inner_size([1440.0, 900.0])

@@ -73,9 +73,9 @@ ln -sfn "$lib/tangle" "$bin/tangle"
 cat > "$apps/tangle.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=tangle
+Name=Tangle Browser
 GenericName=Canvas browser
-Comment=Browse the web as a graph of pages on a canvas
+Comment=Every page is a card on a canvas, tied to the page it came from
 Exec=$lib/tangle %U
 Icon=tangle
 Terminal=false
@@ -85,7 +85,7 @@ StartupWMClass=tangle
 EOF
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$apps" 2>/dev/null || true
 
-echo "Installed tangle in $lib ($(du -sh "$lib" | cut -f1))."
+echo "Installed Tangle Browser in $lib ($(du -sh "$lib" | cut -f1))."
 case ":$PATH:" in
   *":$bin:"*) echo "Run it with: tangle" ;;
   *) echo "Run it with: $bin/tangle  ($bin is not on your PATH)" ;;

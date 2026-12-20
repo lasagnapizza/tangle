@@ -3,7 +3,7 @@ name = "tangle"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "A browser where websites are nodes on a zoomable canvas"
+description = "Tangle Browser: every page is a card on a canvas, tied to the page it came from"
 
 [dependencies]
 cef = { version = "=158.1.0", default-features = false }

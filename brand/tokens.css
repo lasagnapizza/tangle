@@ -5,6 +5,8 @@
   --night: #15172b;  /* the canvas, the page */
   --panel: #1d2040;  /* toolbar, sidebar, menus */
   --card: #23274a;   /* card headers */
+  --hover: #242850;  /* a row under the pointer */
+  --row: #2a2e58;    /* the row that is picked, and buttons */
   --edge: #343968;   /* borders: decoration only */
   --dot: #2b2f58;    /* the dotted grid */
 
@@ -12,10 +14,12 @@
   --chalk: #f6f1e7;  /* text on Night */
   --soft: #d9d6ea;   /* long paragraphs on Night */
   --dim: #a9adcb;    /* quiet text */
+  --faint: #50558c;  /* a button that does nothing right now */
   --loose: #6f74a8;  /* a thread you are not on, an outline that has to be found */
 
   /* The brand */
   --thread: #ff5a4a; /* main buttons, the thread you are on, focus */
+  --thread-lit: #ff9a8e; /* a link that is picked */
 
   /* Yarn: notes and other threads */
   --sun: #ffc94a;

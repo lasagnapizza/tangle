@@ -2,9 +2,8 @@
 
 The look, the mascot and the voice of Tangle Browser. The files are in `brand/`.
 
-**Status:** designed, not applied. The app still uses its first colours and
-icon, and there is no landing page yet. "In the app" and "On the landing page"
-below say what changes when it is applied.
+**Status:** the app wears it. There is no landing page yet: "On the landing
+page" below is its design.
 
 ## Name
 
@@ -111,8 +110,12 @@ as CSS variables.
 | Chalk | `#F6F1E7` | Text on Night |
 | Soft | `#D9D6EA` | Long paragraphs on Night |
 | Dim | `#A9ADCB` | Quiet text |
+| Hover | `#242850` | A row under the pointer |
+| Row | `#2A2E58` | The row that is picked, and buttons |
+| Faint | `#50558C` | A button that does nothing right now |
 | Loose | `#6F74A8` | A thread you are not on. An outline that has to be found. |
 | **Thread** | `#FF5A4A` | The brand. Main buttons, the thread you are on, focus. |
+| Thread, lit | `#FF9A8E` | A link that is picked, a card pointed at from the sidebar |
 | Sun | `#FFC94A` | Yarn |
 | Mint | `#4FD8B0` | Yarn |
 | Sky | `#62B8FF` | Yarn |
@@ -176,7 +179,7 @@ Friendly, plain, a little cheeky.
 | Instead of | Say |
 | --- | --- |
 | No items | Nothing here yet. Pull a thread. |
-| Tab closed | Page closed. The thread stays. |
+| Tab closed | Page closed. Undo brings it back. |
 | ERR_NAME_NOT_RESOLVED | This thread goes nowhere. Check the address? |
 | Operation completed successfully | Saved to Downloads. |
 | Are you sure? | Delete "Weekend trip"? Its 12 cards go with it. |
@@ -196,36 +199,28 @@ Friendly, plain, a little cheeky.
 
 ## In the app
 
-Not done yet. What changes:
+The colours, the fonts and egui's style are in `src/app/theme.rs`, under the
+names used here: `NIGHT`, `PANEL`, `CARD`, `EDGE`, `CHALK`, `DIM`, `LOOSE`,
+`THREAD` and so on. Its tests hold every pair of text and ground to 4.5 to 1.
 
-| Today (`src/app/mod.rs`) | Becomes |
-| --- | --- |
-| `BG` | Night |
-| `DOT` | Dot |
-| `CARD` | Card |
-| `CARD_EDGE`, `PANEL_EDGE` | Edge |
-| `PANEL`, window fill | Panel |
-| Extreme background | Deep |
-| `TEXT` | Chalk |
-| `DIM` | Dim |
-| `ACCENT` | Thread |
-| `EDGE` (a link at rest) | Loose |
-| `ICE` | Ice |
-| Note colours: yellow, green, blue, pink, purple, gray | Sun, Mint, Sky, Pink, Lilac, Fog |
-| The delete button's red | Ember |
-
-- **Notes** become a solid yarn colour with Night text. Today they are a dark
-  card with a tint and a coloured strip.
-- **Fonts**: Fredoka and Nunito ship inside the app. Today it reads Inter or
-  Noto from the system. `strong()` becomes Fredoka 600 for 16 pixels and up
-  and Nunito 800 below.
+- **Notes** are a solid yarn colour with Night ink. The six are Sun, Mint, Sky,
+  Pink, Lilac and Fog, in the order boards have always saved them.
+- **Threads**: a link is Loose until one of its cards is picked or in use, then
+  it is Thread. A link that is itself picked is Thread, lit.
+- **Fonts**: Fredoka and Nunito ship in the binary, one file each. A weight is
+  a setting on the same file. Nunito 600 is the text, Nunito 800 the small
+  titles, Fredoka 600 the headings from 16 pixels up and Fredoka 700 the name.
 - **Icon**: `src/icon.rs` draws the icon cut of the curve on a Thread card, in
-  code as it does today.
-- **Name**: the window title and the app-menu entry say Tangle Browser. The
-  sidebar shows the mark beside `tangle`.
-- **Words**: the welcome board, the empty board ("Nothing here yet. Pull a
-  thread.") and the toasts take the voice above.
-- **Bobbin** sits on the empty board, and nowhere a page is being read.
+  code. The curve is in `src/mark.rs`.
+- **Name**: the window and the app-menu entry say Tangle Browser. The sidebar
+  shows the mark beside `tangle`.
+- **Bobbin** sits on an empty board ("Nothing here yet. Pull a thread.") and
+  nowhere a page is being read.
+- **Shape**: cards have 13 pixel corners, floating panels 14 to 20, toasts are
+  pills, and what a toast offers is its one Thread button.
+
+Closing a page removes its links today, so the app says "Closed" and offers
+Undo. It does not say the thread stays.
 
 ## On the landing page
 

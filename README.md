@@ -191,6 +191,10 @@ and nothing loaded from elsewhere. To look at it:
 python3 -m http.server -d site 8000   # then open http://localhost:8000
 ```
 
+`render.yaml` hosts it on [Render](https://render.com) as a static site:
+Render serves `site/` as it is, with nothing to build, and puts out a new
+version when something under `site/` changes on `master`.
+
 ## Releases
 
 `.github/workflows/release.yml` builds the downloads on GitHub's machines,

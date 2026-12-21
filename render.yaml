@@ -1,0 +1,34 @@
+# The landing page on Render (render.com): the files in site/, served as
+# they are. To set it up, in Render's dashboard choose New, then Blueprint,
+# and pick this repository.
+services:
+  - type: web
+    runtime: static
+    name: tangle-browser
+    branch: master
+    # The page is plain files, so there is nothing to build. Render asks for
+    # a command all the same.
+    buildCommand: echo "Nothing to build"
+    staticPublishPath: ./site
+    # A new version goes out only when the page or this file changes, not
+    # every time the app does.
+    buildFilter:
+      paths:
+        - site/**
+        - render.yaml
+    headers:
+      # The page loads nothing from other sites and has no reason to be shown
+      # inside one.
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      # The fonts rarely change, so a browser may keep them for a week.
+      - path: /fonts/*
+        name: Cache-Control
+        value: public, max-age=604800

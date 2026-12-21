@@ -47,7 +47,10 @@ mod tests {
     fn a_notch_scrolls_as_far_as_in_chromium_and_is_eased() {
         let e = wheel_event(MouseWheelUnit::Line, vec2(0.0, -1.0), 0.5);
         assert_eq!(e.delta_units, GestureScrollUnits::PIXEL);
-        assert_eq!((e.delta_x, e.delta_y), (0.0, -120.0));
+        assert_eq!((e.delta_x, e.delta_y), (0.0, -NOTCH));
+        // The one that was measured, against the system Chromium.
+        #[cfg(target_os = "linux")]
+        assert_eq!(NOTCH, 120.0);
         assert_eq!((e.wheel_ticks_x, e.wheel_ticks_y), (0.0, -1.0));
     }
 

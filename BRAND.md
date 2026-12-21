@@ -252,8 +252,8 @@ parts. It tells one night's rabbit hole, with a time on every stop.
    Chromium, and none of Electron. Beside it, "Built the stubborn way."
 10. **Pull the thread.** Where the thread ends it ends in three: a download
     card each for Linux, Windows and macOS, tied to the heading the way three
-    cards opened from one are. Under them, plainly, that the Windows and Mac
-    builds are new, and the commands to build from source, folded away.
+    cards opened from one are. Under them, the commands to build from
+    source, folded away.
 11. Bobbin winking, a line inviting issues and pull requests, and the licence.
 
 Each stop is drawn as the thing it describes, so no two parts share a layout.

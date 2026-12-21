@@ -195,6 +195,10 @@ jobs:
               objdump -T dist/tangle-browser-linux-*/tangle | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
               xvfb-run -a -s "-screen 0 1440x900x24" \
                 packaging/smoke.sh dist/tangle-browser-linux-*/tangle dist/smoke.png
+              # The AppImage as well. Told to unpack itself to run, it needs
+              # nothing from this machine to mount itself with.
+              APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a -s "-screen 0 1440x900x24" \
+                packaging/smoke.sh dist/tangle-browser-linux-*.AppImage
               ;;
             windows)
               packaging/smoke.sh dist/tangle-browser-windows-*/tangle.exe dist/smoke.png
@@ -219,6 +223,7 @@ jobs:
         with:
           name: tangle-browser-${{ matrix.system }}
           path: |
+            dist/*.AppImage
             dist/*.tar.xz
             dist/*.zip
             dist/*-setup.exe

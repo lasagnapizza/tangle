@@ -58,6 +58,8 @@ place of Ctrl.
 | Jump | Click the minimap, or a card in the list under the board's name |
 | Step through cards | Tab and Shift+Tab |
 | Find anything | Ctrl+K finds cards, boards and commands |
+| Move the window | Drag the top row of the window, between its floating pieces. Double-click it to fill the screen. |
+| Resize, minimize, close | Drag an edge of the window. The buttons at the top right minimize, maximize and close it. |
 
 ## Boards and the rest
 

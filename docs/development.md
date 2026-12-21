@@ -30,7 +30,8 @@ cargo clippy --all-targets
 ```
 
 CI runs both on every push to `master`. `TANGLE_DEBUG=1` logs input, actions
-and page requests to stderr.
+and page requests to stderr. `TANGLE_FRAME=1` puts the system's window frame
+back.
 
 The Mac and Windows code can be type-checked from Linux:
 

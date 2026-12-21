@@ -9,36 +9,48 @@ const NIGHT: [f32; 3] = [21.0, 23.0, 43.0];
 /// How much of the card's width the mark takes.
 const MARK: f32 = 0.8;
 
+/// How much of the picture the card takes on macOS, where an icon leaves
+/// room around itself: 824 of 1024 points, as in Apple's template.
+const MAC_CARD: f32 = 824.0 / 1024.0;
+
 /// RGBA pixels of a `size` x `size` icon. The line gets thicker as the icon
 /// shrinks, and under 20 pixels the pupils go: the loops do the looking.
 pub fn rgba(size: u32) -> Vec<u8> {
+    draw(size, 1.0)
+}
+
+/// The icon with the card taking `card` of the picture's width, in its middle.
+fn draw(size: u32, card: f32) -> Vec<u8> {
+    // Everything below is measured on the card, which is `shown` pixels wide.
     let s = size as f32;
+    let shown = s * card;
     let mark = ICON.mark(64);
     // The mark sits in the middle of the card.
     let top = (1.0 - mark.height * MARK) / 2.0;
     let place = |p: [f32; 2]| [(1.0 - MARK) / 2.0 + p[0] * MARK, top + p[1] * MARK];
     let line: Vec<[f32; 2]> = mark.line.iter().map(|p| place(*p)).collect();
     // Widths as in the brand files, where the mark is 160 across.
-    let stroke = match size {
+    let stroke = match shown.round() as u32 {
         48.. => 13.0,
         24..=47 => 16.0,
         _ => 19.0,
     } / 160.0
         * MARK;
-    let pupils = if size >= 20 { mark.pupils([0.18, 0.0]).to_vec() } else { Vec::new() };
+    let pupils = if shown >= 20.0 { mark.pupils([0.18, 0.0]).to_vec() } else { Vec::new() };
 
     let mut out = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
         for x in 0..size {
-            let p = [(x as f32 + 0.5) / s, (y as f32 + 0.5) / s];
+            let on_card = |v: u32| ((v as f32 + 0.5) / s - 0.5) / card + 0.5;
+            let p = [on_card(x), on_card(y)];
             let mut c = [0.0f32; 4];
-            over(&mut c, THREAD, cover(round_rect(p, [0.5, 0.5], [0.5, 0.5], 0.24), s));
+            over(&mut c, THREAD, cover(round_rect(p, [0.5, 0.5], [0.5, 0.5], 0.24), shown));
             let d = line.windows(2).map(|w| to_segment(p, w[0], w[1])).fold(f32::MAX, f32::min);
-            over(&mut c, CHALK, cover(d - stroke / 2.0, s));
+            over(&mut c, CHALK, cover(d - stroke / 2.0, shown));
             for (centre, r) in &pupils {
                 let centre = place(*centre);
                 let d = ((p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)).sqrt();
-                over(&mut c, NIGHT, cover(d - r * MARK, s));
+                over(&mut c, NIGHT, cover(d - r * MARK, shown));
             }
             let i = ((y * size + x) * 4) as usize;
             let a = c[3].max(1e-6);
@@ -51,10 +63,19 @@ pub fn rgba(size: u32) -> Vec<u8> {
     out
 }
 
-/// Writes the icon as a PNG.
-pub fn write_png(path: &std::path::Path, size: u32) -> image::ImageResult<()> {
-    let buf = image::RgbaImage::from_raw(size, size, rgba(size)).expect("icon buffer");
-    buf.save(path)
+/// Writes the icon for an installer, as a PNG `size` pixels wide. `padded`
+/// leaves the room around the card that a macOS icon has.
+pub fn write(path: &std::path::Path, size: u32, padded: bool) -> std::io::Result<()> {
+    std::fs::write(path, png(size, &draw(size, if padded { MAC_CARD } else { 1.0 })))
+}
+
+fn png(size: u32, rgba: &[u8]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(rgba, size, size, image::ExtendedColorType::Rgba8)
+        .expect("a PNG written to memory");
+    out
 }
 
 /// How much of a pixel a shape covers, from its signed distance `d` to the pixel's middle.
@@ -115,5 +136,21 @@ mod tests {
         let icon = rgba(16);
         assert_eq!(count(&icon, [21, 23, 43]), 0);
         assert!(count(&icon, [246, 241, 231]) > 0);
+    }
+
+    #[test]
+    fn a_padded_icon_leaves_room_around_the_card() {
+        let icon = draw(1024, MAC_CARD);
+        // The card is 824 wide, so it starts 100 pixels in.
+        assert_eq!(pixel(&icon, 1024, 512, 90)[3], 0);
+        assert_eq!(pixel(&icon, 1024, 512, 110), [255, 90, 74, 255]);
+        assert_eq!(pixel(&icon, 1024, 90, 512)[3], 0);
+        assert_eq!(pixel(&icon, 1024, 110, 512), [255, 90, 74, 255]);
+        // Its corner is still round.
+        assert_eq!(pixel(&icon, 1024, 110, 110)[3], 0);
+        // Bobbin is as large on the card as on the plain icon.
+        let plain = rgba(824);
+        let (padded, plain) = (count(&icon, [246, 241, 231]), count(&plain, [246, 241, 231]));
+        assert!(padded.abs_diff(plain) * 100 < plain, "{padded} and {plain}");
     }
 }

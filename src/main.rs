@@ -10,11 +10,16 @@ use cef::{args::Args, *};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // `tangle --write-icon icon.png` writes the app icon, for installers.
+    // `tangle --write-icon icon.png [size] [--padded]` writes the app icon,
+    // for installers. `--padded` leaves the room around the card that a macOS
+    // icon has.
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("--write-icon") {
         let path = argv.get(2).map(String::as_str).unwrap_or("tangle.png");
-        return match icon::write_png(std::path::Path::new(path), 256) {
+        let rest = argv.get(3..).unwrap_or_default();
+        let size = rest.iter().find_map(|a| a.parse::<u32>().ok()).unwrap_or(256).clamp(16, 1024);
+        let padded = rest.iter().any(|a| a == "--padded");
+        return match icon::write(std::path::Path::new(path), size, padded) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("tangle: {e}");

@@ -346,8 +346,6 @@ impl Tangle {
             && button == egui::PointerButton::Primary
             && self.minimap_rect().is_some_and(|r| r.contains(pos))
         {
-            // From a page that fills the window, the minimap is the way back to the board.
-            self.drop_expanded();
             self.minimap_bounds = Some(self.minimap_world());
             self.drag = Drag::Minimap;
             self.minimap_jump(pos);

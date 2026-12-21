@@ -206,7 +206,8 @@ impl Tangle {
     // ---- minimap --------------------------------------------------------
 
     pub(super) fn minimap_rect(&self) -> Option<Rect> {
-        if !self.show_minimap || self.nodes.is_empty() || !self.canvas.is_positive() {
+        // A page that fills the window has the window: nothing is laid over it.
+        if !self.show_minimap || self.expanded.is_some() || self.nodes.is_empty() || !self.canvas.is_positive() {
             return None;
         }
         let size = vec2(216.0, 144.0);

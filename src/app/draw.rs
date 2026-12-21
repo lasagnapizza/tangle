@@ -597,10 +597,12 @@ impl Tangle {
         if fade <= 0.0 {
             return;
         }
+        // A page that fills the window has the window: nothing is laid over it.
+        if self.expanded.is_some() {
+            return;
+        }
         let text = if self.editing.is_some() {
             "Esc or click outside the note to finish.   # starts a heading, - a list."
-        } else if page_focused && self.expanded.is_some() {
-            "Ctrl-click a link to follow it, middle-click to open it beside.   Esc or Ctrl+E goes back to the board."
         } else if page_focused {
             "Ctrl-click a link to follow it, middle-click to open it beside.   Ctrl+E fills the window.   Esc leaves the page."
         } else if self.selected.len() > 1 {

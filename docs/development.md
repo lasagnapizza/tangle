@@ -1,0 +1,73 @@
+# Development
+
+## Build
+
+You need Rust 1.95 or newer and CEF's binaries, fetched once (about 1.6 GB):
+
+```sh
+cargo install export-cef-dir
+export-cef-dir --force ~/.local/share/cef
+```
+
+Then, on Linux:
+
+```sh
+./run.sh                  # debug build, run from the source tree
+./run.sh --release        # optimized build
+./install.sh              # build and install for your user
+./install.sh --uninstall  # remove it (your boards stay)
+```
+
+On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
+`packaging/macos.sh` build the app into `dist/`.
+
+## Test
+
+```sh
+export CEF_PATH=~/.local/share/cef
+cargo test
+cargo clippy --all-targets
+```
+
+CI runs both on every push to `master`. `TANGLE_DEBUG=1` logs input, actions
+and page requests to stderr.
+
+The Mac and Windows code can be type-checked from Linux:
+
+```sh
+cargo clippy --all-targets --features cef/dox --target aarch64-apple-darwin
+cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
+```
+
+## How it works
+
+- Each page is its own off-screen Chromium (CEF) browser. Its frames become a
+  texture that egui draws on the canvas, so zoom and pan only scale a picture.
+- Pages render at the resolution the zoom needs, so text stays sharp up close.
+- Six pages stay live at a time (Settings, or `TANGLE_MAX_LIVE`). The rest
+  keep their last frame and reload when you come back.
+- Ctrl-click, middle-click and `target=_blank` reach the app through
+  Chromium's own callbacks and become new cards.
+- One hit test decides whether a click is for the canvas or for a page.
+
+## Code
+
+| Path | What it holds |
+| --- | --- |
+| `src/main.rs` | Start-up |
+| `src/browser.rs` | CEF handlers and page state |
+| `src/store.rs` | Saving |
+| `src/app/` | The app. `graph.rs` has cards and links, `input.rs` pointer and keys, `draw.rs` the canvas, `chrome.rs` the toolbar and menus, `pages.rs` the live pages, `camera.rs` pan and zoom. |
+| `packaging/` | The scripts that build the downloads |
+| `brand/`, `BRAND.md` | The logo files and the brand guide |
+| `site/` | The landing page |
+
+## Landing page
+
+`site/` is plain files with no build step. Render serves it at
+<https://tangle.lasagna.pizza> and updates it when `site/` changes on
+`master`. To see it locally:
+
+```sh
+python3 -m http.server -d site 8000
+```

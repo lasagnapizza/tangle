@@ -1,0 +1,248 @@
+name: Release
+
+# Builds the downloads for Linux, Windows and macOS.
+#
+#   Push a tag such as v0.1.0   builds all three and opens a draft release
+#                               holding them, for a person to read and publish
+#   Run it by hand              builds all three and keeps them with the run
+#                               for three days, to try out
+#
+# The Mac app is signed with a Developer ID and notarized by Apple when the
+# repository has the secrets for it (the README says which). Without them it
+# gets an ad hoc signature, which only the Mac that built it accepts.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu on offer, so the program asks for no newer
+          # system library than it has to.
+          - { name: Linux, system: linux, runner: ubuntu-22.04 }
+          - { name: Windows, system: windows, runner: windows-2025 }
+          # Apple Silicon.
+          - { name: macOS, system: macos, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check that the tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME and Cargo.toml says $version. They have to agree."
+            exit 1
+          fi
+
+      - name: Install what the start-up test needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            xvfb imagemagick mesa-vulkan-drivers libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2
+
+      # CEF is Chromium as a library: a few hundred megabytes that the build
+      # downloads into CEF_PATH. It only changes with the cef crate.
+      - name: Decide where CEF goes
+        id: cef
+        run: |
+          home="$HOME"
+          if command -v cygpath >/dev/null; then home="$(cygpath -m "$HOME")"; fi
+          echo "CEF_PATH=$home/.local/share/cef" >> "$GITHUB_ENV"
+          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Bring back CEF from an earlier run
+        id: cef-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Bring back compiled crates from an earlier run
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release --bins
+
+      # The build keeps the archive CEF came in. Only the unpacked files are
+      # worth keeping for next time.
+      - name: Drop the archive CEF came in
+        id: cef-ready
+        if: always()
+        run: |
+          if [ -d "$CEF_PATH" ]; then
+            find "$CEF_PATH" -name '*.tar.bz2' -delete
+            if [ -n "$(find "$CEF_PATH" -name archive.json -print -quit)" ]; then
+              echo "unpacked=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Keep CEF for later runs
+        if: always() && steps.cef-cache.outputs.cache-hit != 'true' && steps.cef-ready.outputs.unpacked == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/cef
+          key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+
+      # Everything below a secret is used in runs after the build, so no
+      # code from a dependency runs while one is within reach.
+      - name: See whether there is a certificate to sign the Mac app with
+        id: signing
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+        run: |
+          if [ -n "$CERTIFICATE" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No MACOS_CERTIFICATE_P12 secret, so the Mac app is signed ad hoc. Other Macs will refuse it."
+          fi
+
+      - name: Put the certificate in a keychain of its own
+        if: steps.signing.outputs.available == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/certificate.p12"
+          # Lets codesign use the key without a window asking for leave.
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no Developer ID Application certificate with its private key. That is the kind Apple notarizes."
+            security find-identity -v "$keychain"
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+          if [ -n "$API_KEY" ]; then
+            printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/apple-api-key.p8"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/apple-api-key.p8" >> "$GITHUB_ENV"
+          fi
+
+      - name: Package
+        env:
+          NOTARIZE: ${{ steps.signing.outputs.available == 'true' && '1' || '' }}
+          APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER_ID || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: packaging/${{ matrix.system }}.sh
+
+      - name: Throw the keychain away
+        if: always() && steps.signing.outputs.available == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/apple-api-key.p8"
+
+      - name: Start the packaged app once
+        run: |
+          case "${{ matrix.system }}" in
+            linux)
+              objdump -T dist/tangle-browser-linux-*/tangle | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+              xvfb-run -a -s "-screen 0 1440x900x24" \
+                packaging/smoke.sh dist/tangle-browser-linux-*/tangle dist/smoke.png
+              ;;
+            windows)
+              packaging/smoke.sh dist/tangle-browser-windows-*/tangle.exe dist/smoke.png
+              ;;
+            macos)
+              packaging/smoke.sh "dist/Tangle Browser.app/Contents/MacOS/Tangle Browser" dist/smoke.png
+              ;;
+          esac
+
+      - name: Keep a picture of the running app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-${{ matrix.system }}
+          path: dist/smoke.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Keep the downloads
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tangle-browser-${{ matrix.system }}
+          path: |
+            dist/*.tar.xz
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*.dmg
+          if-no-files-found: error
+          # They are compressed already.
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tangle-browser-*
+          path: dist
+          merge-multiple: true
+
+      - name: List what each file should hash to
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Open a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "Tangle Browser ${GITHUB_REF_NAME#v}" \
+            --generate-notes

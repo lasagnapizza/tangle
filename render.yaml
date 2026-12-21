@@ -20,8 +20,7 @@ services:
         - site/**
         - render.yaml
     headers:
-      # The page loads nothing from other sites and has no reason to be shown
-      # inside one.
+      # The page has no reason to be shown inside another site.
       - path: /*
         name: X-Content-Type-Options
         value: nosniff

@@ -226,8 +226,8 @@ Undo. It does not say the thread stays.
 
 ## On the landing page
 
-It is in `site/`: one static page, with no build step and nothing loaded from
-anywhere else. The page is a board: Night with the dotted grid from top to
+It is in `site/`: one static page with no build step. It loads one thing from
+elsewhere, the script that counts visits and downloads. The page is a board: Night with the dotted grid from top to
 bottom, and one thread that runs the whole way down, looping between the
 parts. It tells one night's rabbit hole, with a time on every stop.
 
@@ -264,7 +264,7 @@ One action on the page, repeated: Get Tangle.
 - The parts you can play with (the board that grows, the note's colours, the
   tree) are hidden checkboxes and radio buttons with labels. They need no
   script and work from the keyboard.
-- The one script on the page does three things. It draws each stretch of
+- The page's own script does three things. It draws each stretch of
   thread to the page's real width and lets it out along its own length as you
   scroll to it, the way a thread is pulled. It picks out the download for the
   visitor's computer: that thread stays Thread, the other two go Loose like a
@@ -278,5 +278,9 @@ One action on the page, repeated: Get Tangle.
   Latin letters. `site/og.png` is the picture a shared link shows.
 
 The download buttons point at the latest release on GitHub
-(`releases/latest/download/` and the file's name), so they work once a
-release is published.
+(`releases/latest/download/` and the file's name).
+
+Visits and downloads are counted with Umami, served from
+`good.lasagna.pizza`. Each download link sends a `download` event that names
+its system and its file. Only the page at `tangle.lasagna.pizza` counts: a
+copy somewhere else, or a local preview, sends nothing.

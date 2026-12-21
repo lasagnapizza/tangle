@@ -278,5 +278,3 @@ One action on the page, repeated: Get Tangle.
 The download buttons point at the latest release on GitHub
 (`releases/latest/download/` and the file's name), so they work once a
 release is published.
-
-Still to fill in, marked `class="todo"` in `site/index.html`: the licence.

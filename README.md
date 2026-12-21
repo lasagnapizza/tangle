@@ -20,7 +20,7 @@ the pages.
 
 | System | Download | Then |
 | --- | --- | --- |
-| Linux, x86_64 | [.tar.xz][linux] | Unpack it. Run `./tangle`, or `./install.sh` to add it to your app menu. |
+| Linux, x86_64 | [AppImage][linux] | Make it executable, then open it. Or take the [.tar.xz][linux-tar], which has an install script. |
 | Windows 10 or 11 | [Installer][windows] | Run it. |
 | macOS 13 or newer, Apple Silicon | [.dmg][macos] | Drag Tangle Browser to Applications. |
 
@@ -29,7 +29,8 @@ More info, then Run anyway.
 
 You can also [build it from source](docs/development.md).
 
-[linux]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.tar.xz
+[linux]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.AppImage
+[linux-tar]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.tar.xz
 [windows]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-windows-x64-setup.exe
 [macos]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-macos-arm64.dmg
 

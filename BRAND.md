@@ -239,7 +239,7 @@ parts. It tells one night's rabbit hole, with a time on every stop.
    two letters. "Which one was the bridges thing?"
 3. **11:04 pm. It starts with one page.** Drawn as a page card, with what you
    can do to a card: move, resize, tie, read full size.
-4. **11:19 pm. Then one link.** The keys, drawn as keys: Ctrl and click, middle
+4. **11:19 pm. Then one link.** The keys, drawn as keys: a click, a middle
    click, Alt and left.
 5. **12:02 am. You have a thought.** Drawn as a Sun note, written the way notes
    are written. The six colour dots work: pick one and the note takes it.

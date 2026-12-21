@@ -322,14 +322,33 @@ impl Tangle {
                 painter.image(f.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 x += 19.0;
             }
-            let mut job = LayoutJob::simple_singleline(
-                node.label(),
-                FontId::new(11.5, strong()),
-                if lit { CHALK } else { DIM },
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0)).max(120.0));
-            let galley = painter.layout_job(job);
-            painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, CHALK);
+            if self.focused == Some(node.id) && !node.frozen {
+                // The page in use shows its address here too, at a size that reads.
+                let mut job = LayoutJob::simple_singleline(shown_address(&node.url), FontId::proportional(11.5), CHALK);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0) - 22.0).max(100.0));
+                let address = painter.layout_job(job);
+                let well = Rect::from_min_size(pos2(x, full.min.y - 27.0), vec2(address.size().x + 20.0, 21.0));
+                let editing = self.palette.as_ref().is_some_and(|p| p.field == Field::Address(node.id));
+                let outline = if editing {
+                    THREAD
+                } else if hover_part == Some(Part::Address) {
+                    CHALK
+                } else {
+                    LOOSE
+                };
+                painter.rect_filled(well, 10.5, DEEP);
+                painter.rect_stroke(well, 10.5, Stroke::new(1.2, outline), StrokeKind::Inside);
+                painter.galley(pos2(well.min.x + 10.0, well.center().y - address.size().y / 2.0), address, CHALK);
+            } else {
+                let mut job = LayoutJob::simple_singleline(
+                    node.label(),
+                    FontId::new(11.5, strong()),
+                    if lit { CHALK } else { DIM },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0)).max(120.0));
+                let galley = painter.layout_job(job);
+                painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, CHALK);
+            }
         } else if let Some(parts) = &parts {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             let icon = font * 1.15;

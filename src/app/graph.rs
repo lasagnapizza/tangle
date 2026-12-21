@@ -267,11 +267,13 @@ impl Tangle {
             }
             let full = self.rect_w2s(n.full());
             // Zoomed out, a page's title is drawn above it: that label is its header too.
+            // For the page in use it is the address.
             let label = n.is_page()
                 && 13.0 * self.zoom < 9.0
-                && Rect::from_min_max(full.min - vec2(0.0, 24.0), pos2(full.max.x, full.min.y)).contains(p);
+                && Rect::from_min_max(full.min - vec2(0.0, 28.0), pos2(full.max.x, full.min.y)).contains(p);
             if label {
-                return Some((n.id, Part::Header));
+                let address = self.focused == Some(n.id) && !n.frozen;
+                return Some((n.id, if address { Part::Address } else { Part::Header }));
             }
             if !full.contains(p) {
                 continue;

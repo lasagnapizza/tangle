@@ -250,8 +250,10 @@ parts. It tells one night's rabbit hole, with a time on every stop.
    anything, copy the board as Markdown.
 9. **What is in it.** A label in the style of a food label: Rust, egui,
    Chromium, and none of Electron. Beside it, "Built the stubborn way."
-10. **Pull the thread.** The install commands, where the thread ends, and
-    plainly that it runs on Linux today.
+10. **Pull the thread.** Where the thread ends it ends in three: a download
+    card each for Linux, Windows and macOS, tied to the heading the way three
+    cards opened from one are. Under them, plainly, that the Windows and Mac
+    builds are new, and the commands to build from source, folded away.
 11. Bobbin winking, a line inviting issues and pull requests, and the licence.
 
 Each stop is drawn as the thing it describes, so no two parts share a layout.
@@ -260,15 +262,21 @@ One action on the page, repeated: Get Tangle.
 - The parts you can play with (the board that grows, the note's colours, the
   tree) are hidden checkboxes and radio buttons with labels. They need no
   script and work from the keyboard.
-- The one script on the page does two things. It draws each stretch of thread
-  to the page's real width and lets it out along its own length as you scroll
-  to it, the way a thread is pulled. And it makes Bobbin's eyes follow the
-  pointer. Without the script the thread is simply there, whole.
+- The one script on the page does three things. It draws each stretch of
+  thread to the page's real width and lets it out along its own length as you
+  scroll to it, the way a thread is pulled. It picks out the download for the
+  visitor's computer: that thread stays Thread, the other two go Loose like a
+  link you are not on, and Bobbin sits on that card. And it makes Bobbin's
+  eyes follow the pointer. Without the script the thread is simply there,
+  whole, and the three downloads are alike.
 - Where the browser can, each stop arrives as you scroll to it. Nothing moves
   for a reader who asks for reduced motion.
 - `site/lockup.svg` and `site/favicon.svg` are copies of `brand/lockup.svg` and
   `brand/icon.svg`. The two fonts in `site/fonts` are the brand's, cut down to
   Latin letters. `site/og.png` is the picture a shared link shows.
 
-Still to fill in, both marked `class="todo"` in `site/index.html`: the
-repository address and the licence.
+The download buttons point at the latest release on GitHub
+(`releases/latest/download/` and the file's name), so they work once a
+release is published.
+
+Still to fill in, marked `class="todo"` in `site/index.html`: the licence.

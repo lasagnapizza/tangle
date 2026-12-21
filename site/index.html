@@ -288,7 +288,8 @@
 
     <ul class="downloads">
       <li class="download card" data-system="linux">
-        <div class="card__bar"><i class="fav" style="--c: var(--sun)"></i>Linux</div>
+        <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="29.0" cy="35.1" r="10.0"/><circle cx="131.0" cy="35.1" r="10.0"/></g></svg>
+        <div class="card__bar"><i class="fav" style="--c: var(--sun)"></i>Linux<span class="download__yours">For this computer</span></div>
         <div class="download__body">
           <p class="download__needs">x86_64, with glibc 2.35 or newer. Ubuntu 22.04 and later have it.</p>
           <p>Unpack it. <code>./tangle</code> runs it from there, and <code>./install.sh</code> adds it to your app menu.</p>
@@ -299,7 +300,8 @@
         </div>
       </li>
       <li class="download card" data-system="windows">
-        <div class="card__bar"><i class="fav" style="--c: var(--sky)"></i>Windows</div>
+        <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="29.0" cy="35.1" r="10.0"/><circle cx="131.0" cy="35.1" r="10.0"/></g></svg>
+        <div class="card__bar"><i class="fav" style="--c: var(--sky)"></i>Windows<span class="download__yours">For this computer</span></div>
         <div class="download__body">
           <p class="download__needs">Windows 10 or 11, 64-bit.</p>
           <p>Run the installer. It installs for you alone and asks for no administrator rights. It is not signed yet, so Windows asks first: choose More info, then Run anyway.</p>
@@ -310,7 +312,8 @@
         </div>
       </li>
       <li class="download card" data-system="macos">
-        <div class="card__bar"><i class="fav" style="--c: var(--mint)"></i>macOS</div>
+        <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="29.0" cy="35.1" r="10.0"/><circle cx="131.0" cy="35.1" r="10.0"/></g></svg>
+        <div class="card__bar"><i class="fav" style="--c: var(--mint)"></i>macOS<span class="download__yours">For this computer</span></div>
         <div class="download__body">
           <p class="download__needs">macOS 13 or newer, on Apple Silicon.</p>
           <p>Open it and drag Tangle Browser to Applications.</p>
@@ -348,8 +351,9 @@ cd tangle
   <p class="foot__licence">Licence: <span class="todo">[LICENCE]</span></p>
 </footer>
 
-<!-- Nothing above needs this script. It does two things: the thread is let out
-     along its own length as you scroll, and Bobbin's eyes follow the pointer. -->
+<!-- Nothing above needs this script. It does three things: the thread is let
+     out along its own length as you scroll, the download for this computer is
+     picked out, and Bobbin's eyes follow the pointer. -->
 <script>
 (() => {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -428,6 +432,22 @@ cd tangle
   addEventListener("resize", lay);
   addEventListener("load", lay);
   still.addEventListener("change", reveal);
+
+  // The download for this computer, when the browser says what it is: its
+  // thread stays red and Bobbin sits on its card. An iPad calls itself a Mac,
+  // and a phone that runs Linux is not what the Linux download is for.
+  const says = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  const system = /mac/i.test(says) ? (navigator.maxTouchPoints > 1 ? "" : "macos")
+    : /win/i.test(says) ? "windows"
+    : /linux/i.test(says) && !/android/i.test(navigator.userAgent) ? "linux" : "";
+  const yours = system && document.querySelector(`.download[data-system="${system}"]`);
+  if (yours) {
+    yours.classList.add("download--yours");
+    yours.closest(".get").dataset.yours = system;
+    // Its thread is drawn last, so it lies on top where the three start.
+    const end = fan && fan.querySelector(`[data-end="${system}"]`);
+    if (end) fan.append(end), end.classList.add("end--yours");
+  }
 
   const eyes = document.querySelector(".board .bobbin .pupils");
   if (!eyes || !matchMedia("(pointer: fine)").matches) return;

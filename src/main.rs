@@ -11,8 +11,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     // `tangle --write-icon icon.png [size] [--padded]` writes the app icon,
-    // for installers. `--padded` leaves the room around the card that a macOS
-    // icon has.
+    // for installers. A name ending in `.ico` gets the Windows icon file, and
+    // `--padded` the room around the card that a macOS icon has.
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("--write-icon") {
         let path = argv.get(2).map(String::as_str).unwrap_or("tangle.png");

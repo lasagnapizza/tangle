@@ -13,6 +13,9 @@ const MARK: f32 = 0.8;
 /// room around itself: 824 of 1024 points, as in Apple's template.
 const MAC_CARD: f32 = 824.0 / 1024.0;
 
+/// The sizes Windows shows an icon at, all kept in one `.ico` file.
+const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+
 /// RGBA pixels of a `size` x `size` icon. The line gets thicker as the icon
 /// shrinks, and under 20 pixels the pupils go: the loops do the looking.
 pub fn rgba(size: u32) -> Vec<u8> {
@@ -63,10 +66,13 @@ fn draw(size: u32, card: f32) -> Vec<u8> {
     out
 }
 
-/// Writes the icon for an installer, as a PNG `size` pixels wide. `padded`
-/// leaves the room around the card that a macOS icon has.
+/// Writes the icon for an installer. A name ending in `.ico` gets the Windows
+/// file with every size in it; anything else is a PNG, `size` pixels wide.
+/// `padded` leaves the room around the card that a macOS icon has.
 pub fn write(path: &std::path::Path, size: u32, padded: bool) -> std::io::Result<()> {
-    std::fs::write(path, png(size, &draw(size, if padded { MAC_CARD } else { 1.0 })))
+    let ico = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ico"));
+    let bytes = if ico { ico_file() } else { png(size, &draw(size, if padded { MAC_CARD } else { 1.0 })) };
+    std::fs::write(path, bytes)
 }
 
 fn png(size: u32, rgba: &[u8]) -> Vec<u8> {
@@ -75,6 +81,69 @@ fn png(size: u32, rgba: &[u8]) -> Vec<u8> {
     image::codecs::png::PngEncoder::new(&mut out)
         .write_image(rgba, size, size, image::ExtendedColorType::Rgba8)
         .expect("a PNG written to memory");
+    out
+}
+
+/// The icon as a Windows `.ico`: a list of sizes, then one picture per size.
+/// The largest is a PNG. The others are plain bitmaps, which every Windows
+/// tool that reads icons understands.
+pub fn ico_file() -> Vec<u8> {
+    let pictures: Vec<(u32, Vec<u8>)> = ICO_SIZES
+        .iter()
+        .map(|&size| {
+            let rgba = rgba(size);
+            (size, if size >= 256 { png(size, &rgba) } else { ico_bitmap(size, &rgba) })
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0, 1, 0]);
+    out.extend_from_slice(&(pictures.len() as u16).to_le_bytes());
+    let mut at = 6 + 16 * pictures.len();
+    for (size, data) in &pictures {
+        // One byte holds the width, so 256 is written as 0.
+        let edge = if *size >= 256 { 0 } else { *size as u8 };
+        out.extend_from_slice(&[edge, edge, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(at as u32).to_le_bytes());
+        at += data.len();
+    }
+    for (_, data) in &pictures {
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// One size of an `.ico` as a bitmap: a header, the pixels as BGRA from the
+/// bottom row up, then a mask with one bit per pixel, set where nothing shows.
+fn ico_bitmap(size: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(size as i32).to_le_bytes());
+    // The height counts the pixels and the mask.
+    out.extend_from_slice(&(size as i32 * 2).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for y in (0..size).rev() {
+        for x in 0..size {
+            let i = ((y * size + x) * 4) as usize;
+            out.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
+        }
+    }
+    // Each mask row is padded to a multiple of four bytes.
+    let row = (size as usize).div_ceil(32) * 4;
+    for y in (0..size).rev() {
+        let mut bits = vec![0u8; row];
+        for x in 0..size {
+            if rgba[((y * size + x) * 4 + 3) as usize] == 0 {
+                bits[(x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+        out.extend_from_slice(&bits);
+    }
     out
 }
 
@@ -152,5 +221,57 @@ mod tests {
         let plain = rgba(824);
         let (padded, plain) = (count(&icon, [246, 241, 231]), count(&plain, [246, 241, 231]));
         assert!(padded.abs_diff(plain) * 100 < plain, "{padded} and {plain}");
+    }
+
+    fn u16_at(b: &[u8], at: usize) -> usize {
+        u16::from_le_bytes([b[at], b[at + 1]]) as usize
+    }
+
+    fn u32_at(b: &[u8], at: usize) -> usize {
+        u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
+    }
+
+    #[test]
+    fn the_windows_icon_lists_every_size_and_each_picture_is_where_it_says() {
+        let ico = ico_file();
+        assert_eq!(ico[..4], [0, 0, 1, 0]);
+        assert_eq!(u16_at(&ico, 4), ICO_SIZES.len());
+        let mut end = 6 + 16 * ICO_SIZES.len();
+        for (n, &size) in ICO_SIZES.iter().enumerate() {
+            let entry = 6 + 16 * n;
+            assert_eq!(ico[entry] as u32, size % 256, "width of {size}");
+            assert_eq!(ico[entry + 1] as u32, size % 256, "height of {size}");
+            assert_eq!(u16_at(&ico, entry + 6), 32, "bits of {size}");
+            let (len, at) = (u32_at(&ico, entry + 8), u32_at(&ico, entry + 12));
+            assert_eq!(at, end, "pictures follow each other");
+            end = at + len;
+            let data = &ico[at..end];
+            if size >= 256 {
+                assert_eq!(data[..8], *b"\x89PNG\r\n\x1a\n");
+                let back = image::load_from_memory(data).expect("the PNG reads back").to_rgba8();
+                assert_eq!(back.into_raw(), rgba(size));
+            } else {
+                assert_eq!(u32_at(data, 0), 40, "header of {size}");
+                assert_eq!(u32_at(data, 4), size as usize);
+                assert_eq!(u32_at(data, 8), size as usize * 2);
+                let mask_row = (size as usize).div_ceil(32) * 4;
+                assert_eq!(len, 40 + (size * size * 4) as usize + mask_row * size as usize);
+            }
+        }
+        assert_eq!(end, ico.len());
+    }
+
+    #[test]
+    fn a_bitmap_in_the_windows_icon_is_bottom_up_bgra_with_a_mask_for_the_corners() {
+        let size = 32u32;
+        let (rgba, bmp) = (rgba(size), ico_bitmap(size, &rgba(size)));
+        // The file's first row is the picture's last one.
+        let first = &bmp[40 + 16 * 4..][..4];
+        assert_eq!([first[2], first[1], first[0], first[3]], pixel(&rgba, size, 16, 31));
+        // The card's corners show nothing, and the mask says so.
+        let mask = &bmp[40 + (size * size * 4) as usize..];
+        assert_eq!(mask[0] & 0x80, 0x80, "bottom left");
+        assert_eq!(mask[2] & 0x01, 0x00, "bottom middle");
+        assert_eq!(mask[3] & 0x01, 0x01, "bottom right");
     }
 }

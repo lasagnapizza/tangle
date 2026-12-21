@@ -21,6 +21,20 @@ renders each page off screen into a texture.
 
 ## Install
 
+Each release has a download for Linux, Windows and macOS (see
+[Releases](#releases) for how they are made):
+
+| System | Download | Then |
+| --- | --- | --- |
+| Linux, x86_64 | `tangle-browser-linux-x86_64.tar.xz` | Unpack it. `./tangle` runs it from there, and `./install.sh` adds it to the app menu. |
+| Windows, x64 | `tangle-browser-windows-x64-setup.exe` | Run it. It installs for you alone and asks for no administrator rights. The `.zip` beside it is the same app in a folder, with no installer. |
+| macOS 13 or newer, Apple Silicon | `tangle-browser-macos-arm64.dmg` | Open it and drag Tangle Browser to Applications. |
+
+The Windows downloads are not signed, so Windows warns about an unknown
+publisher the first time.
+
+### From source
+
 CEF's prebuilt binaries are needed once (about 1.6 GB unpacked):
 
 ```sh
@@ -48,6 +62,10 @@ To run from the source tree instead:
 ./run.sh            # debug build
 ./run.sh --release  # optimized build
 ```
+
+On Windows and macOS, the packaging scripts build the app from source the
+same way the releases do: `packaging/windows.sh` (in Git Bash) and
+`packaging/macos.sh`. Both leave what they build in `dist/`.
 
 ## Use
 
@@ -140,7 +158,11 @@ Code:
 - `src/keys.rs`: key codes
 - `src/wheel.rs`: scroll events as the OS reports them, to Chromium
 - `src/mark.rs`: the mark, a thread that loops twice, as a curve
-- `src/icon.rs`: the app icon, the mark on a card, drawn in code
+- `src/icon.rs`: the app icon, the mark on a card, drawn in code, and the
+  icon files installers need
+- `src/bin/tangle-helper.rs`: the program Chromium's other processes run as
+  on macOS
+- `build.rs`: on Windows, puts the icon and the program's name into the `.exe`
 - `src/app/`: the app
   - `theme.rs`: the brand's colours and fonts, and egui's style
   - `mod.rs`: state and the frame loop
@@ -168,6 +190,78 @@ and nothing loaded from elsewhere. To look at it:
 ```sh
 python3 -m http.server -d site 8000   # then open http://localhost:8000
 ```
+
+## Releases
+
+`.github/workflows/release.yml` builds the downloads on GitHub's machines,
+one job per system. Each job runs the tests, runs that system's packaging
+script, and starts the packaged app once to see it draw a frame and run a
+page's script (`packaging/smoke.sh`).
+
+| System | Script | What it makes |
+| --- | --- | --- |
+| Linux | `packaging/linux.sh` | A folder with the app, the CEF runtime and `install.sh`, as a `.tar.xz` |
+| Windows | `packaging/windows.sh` | The same kind of folder as a `.zip`, and an installer made with Inno Setup |
+| macOS | `packaging/macos.sh` | `Tangle Browser.app`, with Chromium's five helper apps inside, in a `.dmg` |
+
+To release, set `version` in `Cargo.toml`, commit, and push a tag with the
+same number:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow then opens a draft release with the downloads and a `SHA256SUMS`
+file. Nothing is public until someone reads the draft and publishes it. To
+build the downloads without releasing, run the workflow by hand (Actions,
+Release, Run workflow): the files stay with that run for three days.
+
+`.github/workflows/ci.yml` is separate and cheap: the tests and the linter on
+Linux, on every push to `master` and on pull requests.
+
+### Signing the Mac app
+
+A Mac only opens a downloaded app without complaint if it is signed with a
+Developer ID certificate and Apple has notarized it, which means Apple has
+checked that build and issued a ticket for it. The workflow does both when
+the repository has these secrets (Settings, Secrets and variables, Actions):
+
+| Secret | What it is |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | The "Developer ID Application" certificate with its private key, exported from Keychain Access as a `.p12` file, then base64-encoded |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting it |
+
+and one way of signing in to Apple's notary service:
+
+| Secret | What it is |
+| --- | --- |
+| `APPLE_API_KEY_P8` | An App Store Connect API key: the text of the `.p8` file |
+| `APPLE_API_KEY_ID` | That key's ID |
+| `APPLE_API_ISSUER_ID` | The issuer ID shown above the list of keys. Leave it out for an individual key. |
+
+or
+
+| Secret | What it is |
+| --- | --- |
+| `APPLE_ID` | The Apple ID's email address |
+| `APPLE_APP_PASSWORD` | An app-specific password made for it at account.apple.com |
+| `APPLE_TEAM_ID` | The ten-character team ID |
+
+With the GitHub CLI:
+
+```sh
+base64 -i DeveloperID.p12 | gh secret set MACOS_CERTIFICATE_P12
+gh secret set MACOS_CERTIFICATE_PASSWORD
+gh secret set APPLE_API_KEY_P8 < AuthKey_XXXXXXXXXX.p8
+gh secret set APPLE_API_KEY_ID
+gh secret set APPLE_API_ISSUER_ID
+```
+
+Without the certificate the workflow still builds the Mac app and signs it ad
+hoc, which is enough to test the build and nothing else: other Macs refuse
+it. `packaging/macos.sh` reads the same settings from the environment
+(`SIGN_IDENTITY`, `NOTARIZE=1` and the Apple ones), to sign on a Mac by hand.
 
 ## Status
 
@@ -201,11 +295,31 @@ keyboard input:
 
 An earlier build also ran on a Wayland desktop with Vulkan.
 
+Checked on GitHub's machines by the Release workflow, each time it runs:
+
+- the tests, on Linux (Ubuntu 22.04), Windows (Server 2025) and macOS 15 on
+  Apple Silicon
+- each system's download gets built, and the packaged app starts, draws its
+  first frame and runs the script of a local test page. A screenshot of that
+  is kept with the run.
+- the Linux binary asks for no newer glibc than 2.35
+
 Not done or not checked:
 
-- macOS and Windows: the code is cross-platform but has not been built there.
-  macOS also needs an app bundle with CEF's helper apps (cef-rs ships a
-  `bundle-cef-app` tool for that). `install.sh` is Linux only.
+- macOS and Windows: nobody has used the app there by hand. All that is known
+  is what the workflow checks and what its screenshots show: the window, the
+  welcome board and a loaded page. Menus, shortcuts, typing, scrolling, file
+  drops and downloads are untested. On macOS the shortcut hints still say
+  Ctrl. On Windows a file path typed in the address bar is not recognised as
+  a file.
+- The Mac download has only been built with an ad hoc signature. Signing with
+  a Developer ID and notarizing are written (see Releases) and have not run
+  yet, because the repository has no certificate.
+- Intel Macs, Windows on ARM and Linux on ARM: no builds.
+- The Windows downloads are not signed.
+- On macOS, letters the bundled fonts lack (anything beyond Latin, in titles
+  and notes) have no font to fall back on: the app looks for a system font on
+  Linux and Windows only.
 - Text input methods (IME, dead keys) are not wired up; plain typing is.
 - `<select>` dropdowns are drawn from Chromium's popup layer, but have not been tested.
 - DOM `event.code` is empty because no native key codes are sent; `key` and

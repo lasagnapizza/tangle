@@ -1,0 +1,85 @@
+# Using Tangle
+
+A board is a canvas. A card on it is a page or a note. On a Mac, Cmd takes the
+place of Ctrl.
+
+## Pages
+
+| To | Do this |
+| --- | --- |
+| Open a page | Ctrl+T, type an address or a search, Enter |
+| Use a page | Click it. Esc, or a click on the canvas, leaves it. |
+| Go to another address | Ctrl+L |
+| Go back and forward | Alt+Left and Alt+Right, or the arrows in the card's header. Back at the start of a page's history goes to the card it came from. |
+| Reload | The button in the card's header |
+| Read in the whole window | Double-click the title, or Ctrl+E. Esc goes back. |
+| Find in the page | Ctrl+F |
+| Change the text size | Right-click the page, "Text size" |
+| Freeze a page | The snowflake in its header. A frozen page is a picture: it never reloads or scrolls. The snowflake again brings it back. |
+| Open files | Drop them on the canvas |
+| Close a page | The × in its header, or Ctrl+W |
+
+## Links
+
+| To | Do this |
+| --- | --- |
+| Open a link as a new card | Ctrl-click it |
+| Open it beside, for later | Middle-click it |
+| Open every link as a new card | "Branch every link" in the toolbar |
+| Link two cards by hand | Drag from the dot on a card's right edge to another card |
+| Remove a link | Click it, then Delete |
+
+## Notes
+
+| To | Do this |
+| --- | --- |
+| Write a note | Double-click the canvas, or press N. `# ` makes a heading and `- ` a bullet. |
+| Edit a note | Double-click it |
+| Colour a note | Right-click it |
+
+## Cards
+
+| To | Do this |
+| --- | --- |
+| Select | Click a card. Shift-click adds one. Shift-drag draws a box. Ctrl+A takes all. |
+| Move | Drag the header |
+| Resize | Drag the bottom-right corner |
+| Delete | Delete or Backspace |
+| Undo, redo | Ctrl+Z, Ctrl+Shift+Z |
+| Tidy up | Right-click the canvas, "Arrange as tree" |
+
+## Getting around
+
+| To | Do this |
+| --- | --- |
+| Pan | Drag the canvas, or scroll |
+| Zoom | Ctrl+scroll, or pinch. Ctrl+1 is 100%. |
+| See the whole board | Ctrl+0 |
+| Jump | Click the minimap, or a card in the sidebar |
+| Step through cards | Tab and Shift+Tab |
+| Find anything | Ctrl+K finds cards, boards and commands |
+
+## Boards and the rest
+
+| To | Do this |
+| --- | --- |
+| Make a board | "+" next to BOARDS. Double-click a board to rename it, right-click to delete it. |
+| Show or hide the sidebar | Ctrl+B (Ctrl+Shift+B while you are in a page) |
+| Copy the board as Markdown | Ctrl+K, "Copy board as Markdown" |
+| Change settings | Ctrl+, |
+| Quit | Ctrl+Q |
+
+Downloads go to your Downloads folder.
+
+## Your data
+
+Everything is in one folder. Settings shows where it is.
+
+| System | Folder |
+| --- | --- |
+| Linux | `~/.local/share/tangle` |
+| macOS | `~/Library/Application Support/tangle` |
+| Windows | `%APPDATA%\tangle` |
+
+Each board is one JSON file in `boards/`. Cookies and logins are in
+`profile/`. Set `TANGLE_HOME` to keep it all somewhere else.

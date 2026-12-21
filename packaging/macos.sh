@@ -119,7 +119,10 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/icon.icns"
 
+# The terms it all comes under: the app's own licence, Chromium's credits and
+# the fonts' licences.
 mkdir -p "$app/Contents/Resources/licences"
+cp LICENSE "$app/Contents/Resources/licences/GPL-3.0.txt"
 [ -f "$cef/CREDITS.html" ] && cp "$cef/CREDITS.html" "$app/Contents/Resources/licences/chromium-credits.html"
 cp assets/fonts/*-OFL.txt "$app/Contents/Resources/licences/"
 

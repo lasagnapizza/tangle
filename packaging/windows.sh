@@ -33,8 +33,10 @@ for f in "$cef"/*.dll "$cef"/*.pak "$cef"/*.dat "$cef"/*.bin "$cef"/*.json; do
 done
 cp -r "$cef/locales" "$out/"
 
-# What the download owes to others: Chromium's credits and the fonts' licences.
+# The terms it all comes under: the app's own licence, Chromium's credits and
+# the fonts' licences.
 mkdir -p "$out/licences"
+cp LICENSE "$out/licences/GPL-3.0.txt"
 [ -f "$cef/CREDITS.html" ] && cp "$cef/CREDITS.html" "$out/licences/chromium-credits.html"
 cp assets/fonts/*-OFL.txt "$out/licences/"
 

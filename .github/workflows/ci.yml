@@ -1,0 +1,69 @@
+name: CI
+
+# Runs the tests on every push to master and on pull requests. Linux only:
+# it is the cheapest machine, and the tests do not depend on the system. The
+# Release workflow builds and starts the app on all three.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # CEF is Chromium as a library: a few hundred megabytes that the build
+      # downloads into CEF_PATH. It only changes with the cef crate.
+      - name: Decide where CEF goes
+        id: cef
+        run: |
+          echo "CEF_PATH=$HOME/.local/share/cef" >> "$GITHUB_ENV"
+          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Bring back CEF from an earlier run
+        id: cef-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Bring back compiled crates from an earlier run
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: cargo test
+
+      - name: Lint
+        run: cargo clippy --all-targets
+
+      # The build keeps the archive CEF came in. Only the unpacked files are
+      # worth keeping for next time.
+      - name: Drop the archive CEF came in
+        id: cef-ready
+        if: always()
+        run: |
+          if [ -d "$CEF_PATH" ]; then
+            find "$CEF_PATH" -name '*.tar.bz2' -delete
+            if [ -n "$(find "$CEF_PATH" -name archive.json -print -quit)" ]; then
+              echo "unpacked=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Keep CEF for later runs
+        if: always() && steps.cef-cache.outputs.cache-hit != 'true' && steps.cef-ready.outputs.unpacked == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/cef
+          key: ${{ steps.cef-cache.outputs.cache-primary-key }}

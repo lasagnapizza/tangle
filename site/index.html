@@ -41,7 +41,7 @@
       <a class="button" href="#install">Get Tangle</a>
       <a class="quiet-link" href="https://github.com/lasagnapizza/tangle">Read the source</a>
     </div>
-    <p class="hero__facts">Open source. Written in Rust, no Electron. Runs on Linux today.</p>
+    <p class="hero__facts">Open source. Written in Rust, no Electron. For Linux, Windows and macOS.</p>
   </div>
 
   <!-- A small board that grows. It needs no script: the links in the cards are labels for the hidden choices below. -->
@@ -262,7 +262,7 @@
         <div class="facts__none"><dt>Electron</dt><dd>none</dd></div>
         <div><dt>JavaScript shell</dt><dd>none</dd></div>
       </dl>
-      <p class="facts__runs">Runs on Linux today. Not built yet for macOS or Windows.</p>
+      <p class="facts__runs">Runs on Linux, Windows and macOS.</p>
     </div>
     <div class="made__words">
       <h2 class="h2">Built the stubborn way.</h2>
@@ -270,15 +270,63 @@
     </div>
   </section>
 
-  <svg class="thread" data-from="180" data-to="640" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M180 0 C180 45 290 78 376 78 C424 78 450 63 444 46 C438 27 382 27 376 46 C370 66 404 86 450 88 C540 93 640 108 640 150"/></svg>
+  <svg class="thread" data-from="180" data-to="500" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M180 0 C180 45 220 78 306 78 C354 78 380 63 374 46 C368 27 312 27 306 46 C300 66 334 86 380 88 C470 93 500 108 500 150"/></svg>
 
   <section class="get" id="install">
     <div class="get__words">
       <h2 class="h2">Pull the thread.</h2>
-      <p class="soft">It builds from source on Linux today. The code is cross-platform, but nobody has built it on macOS or Windows yet.</p>
-      <a class="quiet-link" href="https://github.com/lasagnapizza/tangle">Read the source</a>
+      <p class="soft">It ends in a download for each kind of computer.</p>
     </div>
-    <pre tabindex="0" aria-label="Install commands"><code><i># Chromium's runtime, once (about 1.6 GB unpacked)</i>
+
+    <!-- One thread to each download. As written here they are stretched to fit;
+         the script draws them again to where the cards really are. -->
+    <svg class="ends" viewBox="0 0 1000 96" height="96" preserveAspectRatio="none" aria-hidden="true">
+      <path data-end="linux" d="M500 0C500 58 160 38 160 96"/>
+      <path data-end="windows" d="M500 0V96"/>
+      <path data-end="macos" d="M500 0C500 58 840 38 840 96"/>
+    </svg>
+
+    <ul class="downloads">
+      <li class="download card" data-system="linux">
+        <div class="card__bar"><i class="fav" style="--c: var(--sun)"></i>Linux</div>
+        <div class="download__body">
+          <p class="download__needs">x86_64, with glibc 2.35 or newer. Ubuntu 22.04 and later have it.</p>
+          <p>Unpack it. <code>./tangle</code> runs it from there, and <code>./install.sh</code> adds it to your app menu.</p>
+          <div class="download__get">
+            <a class="button button--small" href="https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.tar.xz">Download for Linux</a>
+            <small>.tar.xz, about 130 MB</small>
+          </div>
+        </div>
+      </li>
+      <li class="download card" data-system="windows">
+        <div class="card__bar"><i class="fav" style="--c: var(--sky)"></i>Windows</div>
+        <div class="download__body">
+          <p class="download__needs">Windows 10 or 11, 64-bit.</p>
+          <p>Run the installer. It installs for you alone and asks for no administrator rights. It is not signed yet, so Windows asks first: choose More info, then Run anyway.</p>
+          <div class="download__get">
+            <a class="button button--small" href="https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-windows-x64-setup.exe">Download for Windows</a>
+            <small>Installer, about 150 MB. Or <a href="https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-windows-x64.zip">a .zip with no installer</a>.</small>
+          </div>
+        </div>
+      </li>
+      <li class="download card" data-system="macos">
+        <div class="card__bar"><i class="fav" style="--c: var(--mint)"></i>macOS</div>
+        <div class="download__body">
+          <p class="download__needs">macOS 13 or newer, on Apple Silicon.</p>
+          <p>Open it and drag Tangle Browser to Applications.</p>
+          <div class="download__get">
+            <a class="button button--small" href="https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-macos-arm64.dmg">Download for macOS</a>
+            <small>.dmg, about 125 MB</small>
+          </div>
+        </div>
+      </li>
+    </ul>
+
+    <p class="get__note">Linux is where Tangle Browser grew up. The Windows and Mac builds are new: each one starts and loads pages on the machine that builds it, and nobody has lived in them yet. Checksums and older versions are on the <a href="https://github.com/lasagnapizza/tangle/releases">releases page</a>.</p>
+
+    <details class="build">
+      <summary>Or build it from source</summary>
+      <pre tabindex="0" aria-label="Commands to build and install from source on Linux"><code><i># on Linux. Chromium's runtime, once (about 1.6 GB unpacked)</i>
 cargo install export-cef-dir
 export-cef-dir --force ~/.local/share/cef
 
@@ -286,6 +334,8 @@ export-cef-dir --force ~/.local/share/cef
 git clone https://github.com/lasagnapizza/tangle
 cd tangle
 ./install.sh</code></pre>
+      <p>On Windows and macOS, <code>packaging/windows.sh</code> and <code>packaging/macos.sh</code> build the same downloads from source.</p>
+    </details>
   </section>
 </div>
 </main>
@@ -331,11 +381,34 @@ cd tangle
     t.path.style.strokeDasharray = t.length;
   };
 
+  // Where the thread ends it ends in three, one to each download. Each end
+  // runs from under the heading to the top of its card, measured from where
+  // the cards really are. On a narrow page the cards stack and these are hidden.
+  const fan = document.querySelector(".ends");
+  const ends = [...(fan ? fan.querySelectorAll("path") : [])].map((path) => ({
+    svg: fan, path, card: document.querySelector(`[data-system="${path.dataset.end}"]`), length: 0,
+  }));
+  const drawEnds = () => {
+    const box = fan && fan.getBoundingClientRect();
+    if (!box || !box.width || !box.height) return;
+    const w = box.width, h = box.height, mid = (w / 2).toFixed(1);
+    for (const e of ends) {
+      const card = e.card.getBoundingClientRect();
+      const x = (card.left + card.width / 2 - box.left).toFixed(1);
+      e.path.setAttribute("d", `M${mid} 0C${mid} ${(h * 0.6).toFixed(1)} ${x} ${(h * 0.4).toFixed(1)} ${x} ${h}`);
+      e.length = e.path.getTotalLength() + 1;
+      e.path.style.strokeDasharray = e.length;
+    }
+    fan.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    fan.removeAttribute("preserveAspectRatio");
+    fan.classList.add("ends--true");
+  };
+
   // A stretch starts when its top is near the foot of the window and is all
   // out by the time the stop below it reaches the middle.
   const reveal = () => {
     const tall = innerHeight;
-    for (const t of threads) {
+    for (const t of [...threads, ...ends]) {
       if (!t.length) continue;
       const box = t.svg.getBoundingClientRect();
       const out = still.matches ? 1 : Math.min(1, Math.max(0, (tall * 0.9 - box.top) / (tall * 0.45 + box.height)));
@@ -349,7 +422,7 @@ cd tangle
     waiting = true;
     requestAnimationFrame(() => { waiting = false; reveal(); });
   };
-  const lay = () => { threads.forEach(draw); reveal(); };
+  const lay = () => { threads.forEach(draw); drawEnds(); reveal(); };
   lay();
   addEventListener("scroll", soon, { passive: true });
   addEventListener("resize", lay);

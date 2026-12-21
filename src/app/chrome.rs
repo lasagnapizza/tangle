@@ -39,6 +39,7 @@ impl Tangle {
         let count = self.nodes.len().to_string();
         let open = self.spool_open;
         let mut clicked = false;
+        let mut moved = false;
         let area = egui::Area::new(Id::unique("spool"))
             .order(egui::Order::Foreground)
             .fixed_pos(self.canvas.min + vec2(16.0, 14.0))
@@ -49,7 +50,9 @@ impl Tangle {
                     let title = ui.painter().layout_job(job);
                     let cards = ui.painter().layout_no_wrap(count, FontId::new(12.0, strong()), DIM);
                     let width = 12.0 + 40.0 + 10.0 + title.size().x + 8.0 + cards.size().x + 8.0 + 12.0 + 14.0;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(width, 41.0), Sense::click());
+                    // A click opens the list. A drag moves a window that has no frame.
+                    let (rect, resp) = ui.allocate_exact_size(vec2(width, 41.0), Sense::click_and_drag());
+                    moved = resp.drag_started();
                     let p = ui.painter();
                     if open || resp.hovered() {
                         p.rect_filled(rect.shrink(3.0), 18.0, if resp.hovered() { EDGE } else { ROW });
@@ -72,6 +75,9 @@ impl Tangle {
         if clicked {
             self.actions.push(Action::ToggleSpool);
         }
+        if moved && self.frameless {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         self.overlays.push(area.response.rect);
         area.response.rect
     }
@@ -79,8 +85,11 @@ impl Tangle {
     /// The one field at rest, top middle. Open, it is the palette: `draw_palette`.
     fn draw_field(&mut self, ctx: &egui::Context, rect: Rect) {
         let mut clicked = false;
+        let mut moved = false;
         let area = egui::Area::new(Id::unique("field")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
+            // A click opens it. A drag moves a window that has no frame.
+            let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+            moved = resp.drag_started();
             let p = ui.painter();
             p.add(float_shadow().as_shape(r, 22.0));
             p.rect_filled(r, 22.0, DEEP);
@@ -106,6 +115,9 @@ impl Tangle {
         });
         if clicked {
             self.actions.push(Action::Palette);
+        }
+        if moved && self.frameless {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         self.overlays.push(area.response.rect);
     }

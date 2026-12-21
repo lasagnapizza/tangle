@@ -88,6 +88,15 @@ impl Tangle {
                 None => None,
             },
         };
+        // At the edge of a window with no frame, the pointer says which way it resizes.
+        let edge = if self.drag == Drag::None { self.edge_at(self.pointer) } else { None };
+        let cursor = match edge {
+            Some(egui::ResizeDirection::North | egui::ResizeDirection::South) => Some(CursorIcon::ResizeVertical),
+            Some(egui::ResizeDirection::East | egui::ResizeDirection::West) => Some(CursorIcon::ResizeHorizontal),
+            Some(egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast) => Some(CursorIcon::ResizeNwSe),
+            Some(egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest) => Some(CursorIcon::ResizeNeSw),
+            None => cursor,
+        };
         if let Some(c) = cursor {
             ui.ctx().set_cursor_icon(c);
         }

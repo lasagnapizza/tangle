@@ -527,6 +527,8 @@ pub struct Tangle {
     confirm_delete: Option<u64>,
     /// The list of boards and cards under the board's name is open.
     spool_open: bool,
+    /// The window has no frame, so the app moves and resizes it.
+    frameless: bool,
     show_minimap: bool,
     title_sent: String,
     dirty: bool,
@@ -601,6 +603,7 @@ impl Tangle {
             renaming: None,
             confirm_delete: None,
             spool_open: false,
+            frameless: frameless(),
             show_minimap: state.minimap,
             title_sent: String::new(),
             dirty: false,
@@ -670,6 +673,19 @@ impl Tangle {
             }
         });
     }
+}
+
+/// The window shows no frame: the board is all of it, and the app's own pieces
+/// move it and carry its buttons. TANGLE_FRAME puts the system's frame back.
+pub fn frameless() -> bool {
+    std::env::var_os("TANGLE_FRAME").is_none()
+}
+
+/// Whether the app resizes the window by its edges itself. The Mac keeps its
+/// frame, unseen, so the window goes on resizing the way every Mac window
+/// does, with its round corners and its shadow.
+fn resizes_itself() -> bool {
+    !cfg!(target_os = "macos")
 }
 
 pub fn debug() -> bool {

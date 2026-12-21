@@ -9,7 +9,39 @@ use super::*;
 use crate::keys;
 use egui::Modifiers;
 
+/// The edge or corner of the window under `p`. A window with no frame is
+/// resized by these: the frame is not there to do it.
+pub(super) fn window_edge(window: Rect, p: Pos2) -> Option<egui::ResizeDirection> {
+    use egui::ResizeDirection::*;
+    /// How close to a side counts, and how far along it a corner reaches.
+    const EDGE: f32 = 5.0;
+    const CORNER: f32 = 16.0;
+    if !window.contains(p) {
+        return None;
+    }
+    let (left, right, top, bottom) = (p.x - window.min.x, window.max.x - p.x, p.y - window.min.y, window.max.y - p.y);
+    if left.min(right).min(top).min(bottom) >= EDGE {
+        return None;
+    }
+    Some(match (top < CORNER, bottom < CORNER, left < CORNER, right < CORNER) {
+        (true, _, true, _) => NorthWest,
+        (true, _, _, true) => NorthEast,
+        (_, true, true, _) => SouthWest,
+        (_, true, _, true) => SouthEast,
+        _ if top < EDGE => North,
+        _ if bottom < EDGE => South,
+        _ if left < EDGE => West,
+        _ => East,
+    })
+}
+
 impl Tangle {
+    /// The edge of the window under `p`, when the app resizes the window by its
+    /// edges: it has no frame.
+    pub(super) fn edge_at(&self, p: Pos2) -> Option<egui::ResizeDirection> {
+        if self.frameless && resizes_itself() { window_edge(self.canvas, p) } else { None }
+    }
+
     fn send_key(&self, host: &BrowserHost, ev: &Event) {
         let key_event = |type_: KeyEventType, code: i32, ch: u16, mods: u32| KeyEvent {
             size: std::mem::size_of::<KeyEvent>(),
@@ -175,6 +207,11 @@ impl Tangle {
                         Drag::Address { id, from } if p.distance(from) > 4.0 && self.node(id).is_some_and(|n| n.grow <= 0.0) => {
                             self.drag = Drag::Move { id, moved: false };
                         }
+                        // A page that fills a window with no frame: its bar is the window's handle.
+                        Drag::Address { from, .. } if self.frameless && p.distance(from) > 4.0 => {
+                            self.drag = Drag::None;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
                         _ => {}
                     }
                     if let Some(id) = self.capture {
@@ -332,6 +369,17 @@ impl Tangle {
             return;
         }
 
+        // A window with no frame is resized by its own edges.
+        if button == egui::PointerButton::Primary
+            && let Some(direction) = self.edge_at(pos)
+        {
+            if debug() {
+                eprintln!("tangle: resize the window from {direction:?}");
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+            return;
+        }
+
         // A press anywhere first closes an open menu.
         if self.menu.is_some() && !self.over_chrome(pos) {
             self.menu = None;
@@ -433,8 +481,12 @@ impl Tangle {
                             } else {
                                 self.last_header_press = (now, id);
                             }
-                            // A card filling the window stays put.
+                            // A card filling the window stays put. With no frame
+                            // around the window, its bar moves the window instead.
                             if self.node(id).is_some_and(|n| n.grow > 0.0) {
+                                if self.frameless {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                                }
                                 return;
                             }
                             Drag::Move { id, moved: false }
@@ -510,7 +562,6 @@ impl Tangle {
                 }
             }
         }
-        let _ = ctx;
     }
 
     /// Keys for the canvas itself, when no page or text field has the keyboard.
@@ -569,5 +620,41 @@ impl Tangle {
             }
         }
         self.actions.extend(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::ResizeDirection::*;
+
+    fn window() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))
+    }
+
+    #[test]
+    fn the_board_itself_is_not_an_edge() {
+        assert_eq!(window_edge(window(), pos2(640.0, 450.0)), None);
+        // The floating pieces sit 14 pixels in: clear of the edge.
+        assert_eq!(window_edge(window(), pos2(640.0, 14.0)), None);
+        assert_eq!(window_edge(window(), pos2(-3.0, 450.0)), None);
+    }
+
+    #[test]
+    fn each_side_pulls_its_own_way() {
+        assert_eq!(window_edge(window(), pos2(2.0, 450.0)), Some(West));
+        assert_eq!(window_edge(window(), pos2(1278.0, 450.0)), Some(East));
+        assert_eq!(window_edge(window(), pos2(640.0, 2.0)), Some(North));
+        assert_eq!(window_edge(window(), pos2(640.0, 898.0)), Some(South));
+    }
+
+    #[test]
+    fn a_corner_pulls_both_ways_and_is_easier_to_catch_than_a_side() {
+        assert_eq!(window_edge(window(), pos2(2.0, 2.0)), Some(NorthWest));
+        assert_eq!(window_edge(window(), pos2(1278.0, 2.0)), Some(NorthEast));
+        assert_eq!(window_edge(window(), pos2(2.0, 898.0)), Some(SouthWest));
+        assert_eq!(window_edge(window(), pos2(1278.0, 898.0)), Some(SouthEast));
+        // Along the bottom edge, a little in from the corner, is still the corner.
+        assert_eq!(window_edge(window(), pos2(1270.0, 898.0)), Some(SouthEast));
     }
 }

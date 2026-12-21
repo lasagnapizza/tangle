@@ -107,15 +107,29 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Tangle Browser")
-            .with_app_id("tangle")
-            .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(128), width: 128, height: 128 }))
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([720.0, 480.0]),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Tangle Browser")
+        .with_app_id("tangle")
+        .with_icon(std::sync::Arc::new(egui::IconData { rgba: icon::rgba(128), width: 128, height: 128 }))
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([720.0, 480.0]);
+    // The board is the whole window: no frame shows around it. The app's own
+    // pieces move the window and carry its buttons (app/chrome.rs).
+    if app::frameless() {
+        viewport = if cfg!(target_os = "macos") {
+            // The Mac keeps its frame and shows none of it: the board runs under a
+            // see-through title bar with no title and no buttons. The frame still
+            // gives the window its round corners, its shadow and its resizing.
+            viewport
+                .with_fullsize_content_view(true)
+                .with_titlebar_shown(false)
+                .with_title_shown(false)
+                .with_titlebar_buttons_shown(false)
+        } else {
+            viewport.with_decorations(false)
+        };
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     let result = eframe::run_native(
         "tangle",
         options,

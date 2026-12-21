@@ -343,9 +343,12 @@ impl Tangle {
         self.overlays.iter().any(|r| r.contains(p))
     }
 
-    /// Anything that is not canvas: chrome, and the minimap.
+    /// Anything that is not canvas: chrome, the minimap, and the edges a
+    /// window with no frame is resized by.
     pub(super) fn over_ui(&self, p: Pos2) -> bool {
-        self.over_chrome(p) || (self.drag == Drag::None && self.minimap_rect().is_some_and(|r| r.contains(p)))
+        self.over_chrome(p)
+            || (self.drag == Drag::None && self.minimap_rect().is_some_and(|r| r.contains(p)))
+            || self.edge_at(p).is_some()
     }
 
     pub(super) fn page_point(&self, id: u64, screen: Pos2) -> MouseEvent {

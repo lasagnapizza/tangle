@@ -8,8 +8,9 @@ name: Release
 #                               for three days, to try out
 #
 # The Mac app is signed with a Developer ID and notarized by Apple when the
-# repository has the secrets for it (the README says which). Without them it
-# gets an ad hoc signature, which only the Mac that built it accepts.
+# repository has the secrets for it (the README says which). With the
+# certificate alone it is signed and not notarized. With neither it gets an
+# ad hoc signature, which only the Mac that built it accepts.
 
 on:
   push:
@@ -113,17 +114,29 @@ jobs:
 
       # Everything below a secret is used in runs after the build, so no
       # code from a dependency runs while one is within reach.
-      - name: See whether there is a certificate to sign the Mac app with
+      # Three cases: no certificate (ad hoc), a certificate alone (signed), or
+      # a certificate and a way to sign in to Apple (signed and notarized).
+      - name: See what there is to sign the Mac app with
         id: signing
         if: runner.os == 'macOS'
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -n "$CERTIFICATE" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$CERTIFICATE" ]; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No MACOS_CERTIFICATE_P12 secret, so the Mac app is signed ad hoc. Other Macs will refuse it."
+          elif { [ -n "$API_KEY" ] && [ -n "$API_KEY_ID" ]; } ||
+               { [ -n "$APPLE_ID" ] && [ -n "$APP_PASSWORD" ] && [ -n "$TEAM_ID" ]; }; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::There is a certificate and no complete set of Apple sign-in secrets, so the Mac app is signed and not notarized. A Mac will refuse to open it until its owner allows it in System Settings."
           fi
 
       - name: Put the certificate in a keychain of its own
@@ -161,7 +174,7 @@ jobs:
 
       - name: Package
         env:
-          NOTARIZE: ${{ steps.signing.outputs.available == 'true' && '1' || '' }}
+          NOTARIZE: ${{ steps.signing.outputs.notarize == 'true' && '1' || '' }}
           APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER_ID || '' }}
           APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}

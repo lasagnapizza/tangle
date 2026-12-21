@@ -258,6 +258,11 @@ gh secret set APPLE_API_KEY_ID
 gh secret set APPLE_API_ISSUER_ID
 ```
 
+With the certificate and no way to sign in to Apple, the workflow signs the
+app and does not notarize it. That is enough to try it on a Mac you own: the
+first time, macOS refuses to open it until you allow it under System Settings,
+Privacy & Security, Open Anyway. It is not something to hand to other people.
+
 Without the certificate the workflow still builds the Mac app and signs it ad
 hoc, which is enough to test the build and nothing else: other Macs refuse
 it. `packaging/macos.sh` reads the same settings from the environment

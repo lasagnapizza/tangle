@@ -15,6 +15,29 @@ set -euo pipefail
 
 exe="$1"
 shot="${2:-}"
+
+# Lists a process and all it started. An AppImage runs the app as a child of
+# the small program in front of it, so stopping that program alone is not enough.
+family() {
+  local child
+  echo "$1"
+  if command -v pgrep >/dev/null; then
+    for child in $(pgrep -P "$1" 2>/dev/null); do family "$child"; done
+  fi
+}
+
+# Stops a process and all it started: asked first, then made to. Chromium
+# takes its time over being asked, and the test's data is thrown away anyway.
+stop_all() {
+  local all
+  all="$(family "$1")"
+  kill $all 2>/dev/null || true
+  for _ in 1 2 3 4 5 6; do
+    kill -0 "$1" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill -9 $all 2>/dev/null || true
+}
 work="$(mktemp -d)"
 mkdir -p "$work/data"
 
@@ -86,7 +109,7 @@ fi
 if [ -r "/proc/$pid/winpid" ] && command -v taskkill >/dev/null; then
   taskkill //F //T //PID "$(cat "/proc/$pid/winpid")" >/dev/null 2>&1 || true
 fi
-kill "$pid" 2>/dev/null || true
+stop_all "$pid"
 wait "$pid" 2>/dev/null || true
 
 if [ "$result" != 0 ]; then

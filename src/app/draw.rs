@@ -333,7 +333,7 @@ impl Tangle {
         } else if let Some(parts) = &parts {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             let icon = font * 1.15;
-            let (mut x, right) = parts.room;
+            let (mut x, mut right) = parts.room;
             // On the board the favicon leads the header. In the only bar of a page that
             // fills the window, the mark leads, and the favicon goes with the address.
             if let Some(f) = favicon.filter(|_| !reading) {
@@ -377,6 +377,22 @@ impl Tangle {
                 let address = painter.layout_job(job);
                 painter.galley(pos2(tx, well.center().y - address.size().y / 2.0), address, CHALK);
             } else {
+                // No buttons showing: say what state the page is in where they would be.
+                if parts.buttons.is_empty() {
+                    let s = header.height();
+                    if node.frozen {
+                        let r = Rect::from_center_size(pos2(right - s * 0.36, header.center().y), Vec2::splat(s * 0.7));
+                        painter.rect_filled(r, 7.0 * self.zoom, ICE.gamma_multiply(0.18));
+                        snowflake(painter, r.center(), r.width() * 0.3, Stroke::new(1.4, ICE));
+                        right = r.min.x - pad * 0.5;
+                    } else if node.page.is_none() {
+                        let word = painter.layout_no_wrap("asleep".to_string(), FontId::new(font * 0.88, strong()), DIM);
+                        let wx = right - word.size().x;
+                        painter.galley(pos2(wx, header.center().y - word.size().y / 2.0), word, DIM);
+                        moon(painter, pos2(wx - font * 0.75, header.center().y), font * 0.42, DIM, CARD);
+                        right = wx - font * 1.5 - pad * 0.3;
+                    }
+                }
                 let host_galley = painter.layout_no_wrap(node.site(), FontId::proportional(font * 0.92), DIM);
                 let avail = right - x - host_galley.size().x - pad;
                 let mut job = LayoutJob::simple_singleline(
@@ -643,6 +659,12 @@ pub(super) fn note_job(text: &str, size: f32, wrap: f32, raw: bool) -> LayoutJob
         }
     }
     job
+}
+
+/// A crescent: the mark of a page that is asleep. `ground` is what it sits on.
+pub(super) fn moon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, ground: Color32) {
+    painter.circle_filled(center, radius, color);
+    painter.circle_filled(center + vec2(radius * 0.45, -radius * 0.35), radius * 0.82, ground);
 }
 
 /// Six arms, each with a small V near its tip: the mark of a frozen page.

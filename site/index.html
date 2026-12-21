@@ -15,7 +15,7 @@
 <link rel="preload" href="fonts/Fredoka.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/Nunito.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<!-- Two things are still to fill in, both marked with class="todo": the repository address and the licence. -->
+<!-- One thing is still to fill in, marked with class="todo": the licence. -->
 </head>
 <body>
 <a class="skip" href="#night">Skip to the story</a>
@@ -39,7 +39,7 @@
     <p class="hero__lead">Tangle Browser puts every page on a canvas as a card. Follow a link and the new page stays tied to the one it came from. Get lost on purpose, then follow the thread back.</p>
     <div class="hero__actions">
       <a class="button" href="#install">Get Tangle</a>
-      <a class="quiet-link" href="#source">Read the source</a>
+      <a class="quiet-link" href="https://github.com/lasagnapizza/tangle">Read the source</a>
     </div>
     <p class="hero__facts">Open source. Written in Rust, no Electron. Runs on Linux today.</p>
   </div>
@@ -276,14 +276,14 @@
     <div class="get__words">
       <h2 class="h2">Pull the thread.</h2>
       <p class="soft">It builds from source on Linux today. The code is cross-platform, but nobody has built it on macOS or Windows yet.</p>
-      <a class="quiet-link" href="#source">Read the source</a>
+      <a class="quiet-link" href="https://github.com/lasagnapizza/tangle">Read the source</a>
     </div>
     <pre tabindex="0" aria-label="Install commands"><code><i># Chromium's runtime, once (about 1.6 GB unpacked)</i>
 cargo install export-cef-dir
 export-cef-dir --force ~/.local/share/cef
 
 <i># build and install for your user</i>
-git clone <span class="todo">[REPO URL]</span>
+git clone https://github.com/lasagnapizza/tangle
 cd tangle
 ./install.sh</code></pre>
   </section>
@@ -293,7 +293,7 @@ cd tangle
 <footer class="foot wrap" id="source">
   <div class="foot__words">
     <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="35.7" cy="35.1" r="10.0"/></g><path class="lid" d="M121.0 31.6Q131.0 46.6 141.0 31.6"/></svg>
-    <p>Tangle Browser is open source, and loose ends are welcome. Issues and pull requests live at <span class="todo">[REPO URL]</span>.</p>
+    <p>Tangle Browser is open source, and loose ends are welcome. Issues and pull requests live at <a href="https://github.com/lasagnapizza/tangle">github.com/lasagnapizza/tangle</a>.</p>
   </div>
   <p class="foot__licence">Licence: <span class="todo">[LICENCE]</span></p>
 </footer>

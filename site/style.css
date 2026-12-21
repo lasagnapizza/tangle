@@ -1318,6 +1318,8 @@ kbd svg {
   max-width: 460px;
   font-size: 16px;
   color: var(--soft);
+  /* The repository's address is one long word. */
+  overflow-wrap: anywhere;
 }
 .foot__licence {
   font-size: 14.5px;

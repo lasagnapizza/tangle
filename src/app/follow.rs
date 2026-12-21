@@ -89,7 +89,7 @@ impl Tangle {
     /// A camera on a card with some of the board around it.
     fn around(&self, rest: Rect) -> (Vec2, f32) {
         let zoom = self.fit_zoom(rest.expand2(rest.size() * 0.3), 48.0).min(1.0);
-        (self.canvas.size() / 2.0 - rest.center().to_vec2() * zoom, zoom)
+        (self.middle() - rest.center().to_vec2() * zoom, zoom)
     }
 
     /// Ends reading mode without moving the camera: something else is about to move it.
@@ -164,7 +164,7 @@ impl Tangle {
         if z < READABLE {
             z = fit.min(1.0);
         }
-        self.fly_to(self.canvas.size() / 2.0 - rest.center().to_vec2() * z, z);
+        self.fly_to(self.middle() - rest.center().to_vec2() * z, z);
     }
 
     /// A link was opened from `parent`. Middle-click opens it in the

@@ -93,7 +93,7 @@ impl Tangle {
     /// Opens a page on its own, where asked or in the middle of the view, and flies to it.
     pub(super) fn open_root(&mut self, url: &str) {
         self.checkpoint();
-        let center = self.new_page_at.take().unwrap_or_else(|| self.s2w(self.canvas.center()));
+        let center = self.new_page_at.take().unwrap_or_else(|| self.s2w(self.stage().center()));
         let mut pos = center - (DEFAULT_SIZE + vec2(0.0, HEADER)) / 2.0;
         while self.nodes.iter().any(|n| n.rest().intersects(Rect::from_min_size(pos, DEFAULT_SIZE))) {
             pos += vec2(48.0, 48.0);

@@ -56,6 +56,18 @@ impl Flight {
     }
 }
 
+/// The part of the window where a card can land in full view: clear of what
+/// floats over the top and the bottom of the board. A page that fills the
+/// window (`reading`) has all of it.
+pub(super) fn stage_of(canvas: Rect, reading: bool) -> Rect {
+    /// What the floating pieces take, at the top and at the bottom.
+    const ROOM: f32 = 64.0;
+    if reading || canvas.height() < ROOM * 4.0 {
+        return canvas;
+    }
+    Rect::from_min_max(canvas.min + vec2(0.0, ROOM), canvas.max - vec2(0.0, ROOM))
+}
+
 impl Tangle {
     // ---- camera ---------------------------------------------------------
 
@@ -138,10 +150,24 @@ impl Tangle {
         Rect::from_min_size((-pan / zoom).to_pos2(), self.canvas.size() / zoom)
     }
 
-    /// The zoom at which a world rect fits the canvas with room around it.
+    /// Where cards land: the window, clear of what floats over the board.
+    pub(super) fn stage(&self) -> Rect {
+        stage_of(self.canvas, self.expanded.is_some())
+    }
+
+    /// The middle of the stage, from the canvas's corner: where a camera puts what it centres.
+    pub(super) fn middle(&self) -> Vec2 {
+        self.stage().center() - self.canvas.min
+    }
+
+    /// The zoom at which a world rect fits the stage with room around it.
     pub(super) fn fit_zoom(&self, world: Rect, margin: f32) -> f32 {
-        let zx = (self.canvas.width() - margin * 2.0) / world.width().max(1.0);
-        let zy = (self.canvas.height() - margin * 2.0) / world.height().max(1.0);
+        let stage = self.stage();
+        // The stage already keeps clear above and below: less room is needed there,
+        // but enough for the name a small card carries above it.
+        let above = if stage.height() < self.canvas.height() { (margin - 20.0).max(12.0) } else { margin };
+        let zx = (stage.width() - margin * 2.0) / world.width().max(1.0);
+        let zy = (stage.height() - above * 2.0) / world.height().max(1.0);
         zx.min(zy).clamp(0.1, 2.5)
     }
 
@@ -150,7 +176,7 @@ impl Tangle {
             return;
         }
         let zoom = self.fit_zoom(world, 48.0).min(max_zoom);
-        let pan = self.canvas.size() / 2.0 - world.center().to_vec2() * zoom;
+        let pan = self.middle() - world.center().to_vec2() * zoom;
         self.fly_to(pan, zoom);
     }
 
@@ -162,7 +188,10 @@ impl Tangle {
             self.fly_to_rect(world, zoom);
             return;
         }
-        let view = self.view_of(pan, zoom).shrink(24.0 / zoom);
+        // What the stage shows of the world, with a little room inside it.
+        let stage = self.stage().translate(-self.canvas.min.to_vec2());
+        let view = Rect::from_min_max(((stage.min.to_vec2() - pan) / zoom).to_pos2(), ((stage.max.to_vec2() - pan) / zoom).to_pos2());
+        let view = view.shrink2(vec2(24.0, if stage.height() < self.canvas.height() { 8.0 } else { 24.0 }) / zoom);
         let shift = |lo: f32, hi: f32, vlo: f32, vhi: f32| {
             if lo < vlo {
                 lo - vlo
@@ -189,5 +218,32 @@ impl Tangle {
 
     pub(super) fn target_dsf(&self) -> f32 {
         ((self.zoom * self.ppp * 4.0).round() / 4.0).clamp(0.5, 3.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(height: f32) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(1280.0, height))
+    }
+
+    #[test]
+    fn the_stage_keeps_clear_of_what_floats_above_and_below() {
+        let stage = stage_of(window(900.0), false);
+        // The board's name, the field and zoom end at 58. The dock starts 62 from the bottom.
+        assert!(stage.min.y >= 58.0 && stage.max.y <= 900.0 - 62.0, "{stage:?}");
+        assert_eq!((stage.min.x, stage.max.x), (0.0, 1280.0));
+    }
+
+    #[test]
+    fn a_page_that_fills_the_window_has_all_of_it() {
+        assert_eq!(stage_of(window(900.0), true), window(900.0));
+    }
+
+    #[test]
+    fn a_window_too_short_for_both_is_all_stage() {
+        assert_eq!(stage_of(window(200.0), false), window(200.0));
     }
 }

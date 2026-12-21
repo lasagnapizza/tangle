@@ -584,7 +584,18 @@ fn branches_away(branch_all: bool, shown: bool, gesture: bool, redirect: bool, m
 
 #[cfg(test)]
 mod tests {
-    use super::branches_away;
+    use super::{branches_away, windows_file_path};
+
+    #[test]
+    fn a_windows_path_reads_as_a_file_address() {
+        assert_eq!(windows_file_path(r"C:\Users\me\a page.html"), "/C:/Users/me/a page.html");
+        // A path Windows has resolved, as a file named on the command line is.
+        assert_eq!(windows_file_path(r"\\?\C:\Users\me\a.html"), "/C:/Users/me/a.html");
+        // A shared folder: its server is the address's host.
+        assert_eq!(windows_file_path(r"\\server\share\a.html"), "server/share/a.html");
+        assert_eq!(windows_file_path(r"\\?\UNC\server\share\a.html"), "server/share/a.html");
+        assert_eq!(windows_file_path("/tmp/a.html"), "/tmp/a.html");
+    }
 
     #[test]
     fn a_link_clicked_in_a_page_becomes_a_card() {
@@ -863,6 +874,25 @@ pub fn build_app() -> cef::App {
 /// Prefix of the console messages the scroll reporter sends.
 const SCROLL_TAG: &str = "\u{1}tangle-scroll ";
 
+/// A Windows path as the part of a file:// address after the two slashes:
+/// `C:\a\b` is `/C:/a/b`, and a shared folder `\\server\share\a` is
+/// `server/share/a`. Windows spells a path it has resolved with `\\?\` in
+/// front, which is no part of the address.
+fn windows_file_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if let Some(share) = path.strip_prefix("//?/UNC/") {
+        share.to_string()
+    } else if let Some(drive) = path.strip_prefix("//?/") {
+        format!("/{drive}")
+    } else if let Some(share) = path.strip_prefix("//") {
+        share.to_string()
+    } else if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    }
+}
+
 /// What other launches of tangle asked for: addresses to open. An empty
 /// string means "just show the window".
 static INBOX: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -898,8 +928,10 @@ fn launch_arg_to_url(arg: &str, cwd: &std::path::Path) -> String {
 
 /// A file:// address for a path, with the characters URLs reserve escaped.
 pub fn file_url(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    let path = if cfg!(windows) { windows_file_path(&path) } else { path.into_owned() };
     let mut out = String::from("file://");
-    for b in path.to_string_lossy().bytes() {
+    for b in path.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),

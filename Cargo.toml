@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Tangle Browser: every page is a card on a canvas, tied to the page it came from"
+license = "GPL-3.0-only"
 default-run = "tangle"
 
 [dependencies]

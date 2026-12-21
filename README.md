@@ -350,3 +350,17 @@ Not done or not checked:
   handling (closing tabs in a web app, X11 selection paste) does not happen.
 
 `TANGLE_DEBUG=1` logs input, actions, page requests and console messages to stderr.
+
+## Licence
+
+Tangle Browser is free software under the GNU General Public License, version
+3 (`LICENSE`). You may use it, change it and share it. If you pass on a
+version of it, changed or not, you pass on its source under the same terms.
+
+Other people's work ships with it under its own terms: Chromium and CEF (each
+download carries their credits), the Rust crates it is built from, and the
+Fredoka and Nunito fonts (`assets/fonts`).
+
+The name Tangle Browser, the mark and Bobbin are how people recognise this
+project. If you distribute a changed version, please give it a name and a
+face of its own.

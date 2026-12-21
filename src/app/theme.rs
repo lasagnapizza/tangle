@@ -10,7 +10,7 @@ use std::sync::Arc;
 pub(super) const DEEP: Color32 = Color32::from_rgb(0x0F, 0x11, 0x23);
 /// The canvas.
 pub(super) const NIGHT: Color32 = Color32::from_rgb(0x15, 0x17, 0x2B);
-/// Toolbar, sidebar, menus.
+/// What floats over the board: pills, menus, dialogs.
 pub(super) const PANEL: Color32 = Color32::from_rgb(0x1D, 0x20, 0x40);
 /// Card headers.
 pub(super) const CARD: Color32 = Color32::from_rgb(0x23, 0x27, 0x4A);
@@ -36,7 +36,7 @@ pub(super) const LOOSE: Color32 = Color32::from_rgb(0x6F, 0x74, 0xA8);
 
 /// The brand: the thread you are on, focus, the main button.
 pub(super) const THREAD: Color32 = Color32::from_rgb(0xFF, 0x5A, 0x4A);
-/// Thread, lit: a link that is picked, a card pointed at from the sidebar.
+/// Thread, lit: a link that is picked, a card pointed at from the outline.
 pub(super) const THREAD_LIT: Color32 = Color32::from_rgb(0xFF, 0x9A, 0x8E);
 /// Text that is selected in a field.
 const SELECTION: Color32 = Color32::from_rgb(0x7B, 0x38, 0x47);

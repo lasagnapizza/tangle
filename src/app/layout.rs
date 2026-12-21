@@ -1,4 +1,4 @@
-//! The board as a tree: the sidebar outline, "Arrange as tree", Markdown export,
+//! The board as a tree: the outline, "Arrange as tree", Markdown export,
 //! and the minimap's geometry.
 
 use super::*;
@@ -206,9 +206,7 @@ impl Tangle {
     // ---- minimap --------------------------------------------------------
 
     pub(super) fn minimap_rect(&self) -> Option<Rect> {
-        // Out of the way while a page has the keyboard.
-        let reading = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page()) && self.drag != Drag::Minimap;
-        if !self.show_minimap || reading || self.nodes.is_empty() || !self.canvas.is_positive() {
+        if !self.show_minimap || self.nodes.is_empty() || !self.canvas.is_positive() {
             return None;
         }
         let size = vec2(216.0, 144.0);

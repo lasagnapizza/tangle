@@ -78,6 +78,7 @@ impl Tangle {
                 Some((_, Part::Grip)) => Some(CursorIcon::ResizeNwSe),
                 Some((_, Part::Port)) => Some(CursorIcon::Crosshair),
                 Some((_, Part::Button(_))) => Some(CursorIcon::PointingHand),
+                Some((_, Part::Address)) => Some(CursorIcon::Text),
                 Some((id, Part::Content)) if Some(id) == self.focused => {
                     self.node(id).filter(|n| n.is_page()).map(|n| n.cursor)
                 }
@@ -186,6 +187,7 @@ impl Tangle {
                 painter.line_segment([r.right_top(), r.left_bottom()], s);
             }
             Btn::Freeze => snowflake(painter, r.center(), r.width() * 0.62, Stroke::new(1.4, c)),
+            Btn::Board => bobbin(painter, rect.center(), rect.height() * 0.95, [0.18, 0.0]),
             // Four corners pointing out (fill the window) or in (back to the board).
             Btn::Expand | Btn::Shrink => {
                 let k = r.width() * 0.36;
@@ -207,7 +209,10 @@ impl Tangle {
             return;
         }
         let content = self.rect_w2s(node.content());
-        let radius = (CARD_RADIUS * self.zoom).clamp(2.0, CARD_RADIUS);
+        // A page that fills the window has the window's corners. A frozen one keeps
+        // its own: its picture does not fill the window.
+        let grown = if node.frozen { 0.0 } else { node.grow * node.grow * (3.0 - 2.0 * node.grow) };
+        let radius = (CARD_RADIUS * self.zoom).clamp(2.0, CARD_RADIUS) * (1.0 - grown);
         let selected = self.is_selected(id);
         let focused = self.focused == Some(id);
         let pointed = self.outline_hover == Some(id);
@@ -297,11 +302,12 @@ impl Tangle {
             painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
 
-        // Header: favicon, title, site, loading bar, buttons.
+        // Header: favicon, then the title and site, or the address of a page in
+        // use. Buttons when the card is picked, in use or pointed at. Loading bar.
         let font = 13.0 * self.zoom;
         let pad = 12.0 * self.zoom;
-        let buttons = self.header_buttons(node);
-        let buttons_w = if buttons.is_some() { header.height() * 6.0 } else { 0.0 };
+        let parts = self.header_parts(node, hover_part.is_some());
+        let reading = self.expanded == Some(node.id);
         let favicon = self.favicons.get(&node.site()).and_then(|t| t.as_ref());
         if font < 9.0 {
             // Too small to read in the header: label the card from above instead.
@@ -324,38 +330,78 @@ impl Tangle {
             job.wrap = egui::text::TextWrapping::truncate_at_width((full.width() - (x - x0)).max(120.0));
             let galley = painter.layout_job(job);
             painter.galley(pos2(x, full.min.y - galley.size().y - 5.0), galley, CHALK);
-        } else {
-            let mut x = header.min.x + pad;
-            if let Some(f) = favicon {
-                let s = font * 1.15;
-                let r = Rect::from_center_size(pos2(x + s / 2.0, header.center().y), vec2(s, s));
-                painter.image(f.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                x += s + pad * 0.6;
+        } else if let Some(parts) = &parts {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let icon = font * 1.15;
+            let (mut x, right) = parts.room;
+            // On the board the favicon leads the header. In the only bar of a page that
+            // fills the window, the mark leads, and the favicon goes with the address.
+            if let Some(f) = favicon.filter(|_| !reading) {
+                let r = Rect::from_center_size(pos2(header.min.x + pad + icon / 2.0, header.center().y), vec2(icon, icon));
+                painter.image(f.id(), r, uv, Color32::WHITE);
+            } else if !reading {
+                x = header.min.x + pad;
             }
-            let host_galley = painter.layout_no_wrap(node.site(), FontId::proportional(font * 0.92), DIM);
-            let avail = header.max.x - x - pad - buttons_w - host_galley.size().x - pad;
-            let mut job = LayoutJob::simple_singleline(
-                node.label(),
-                FontId::new(font, strong()),
-                if lit { CHALK } else { SOFT },
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(10.0));
-            let title = painter.layout_job(job);
-            let ty = header.center().y - title.size().y / 2.0;
-            let title_w = title.size().x;
-            painter.galley(pos2(x, ty), title, CHALK);
-            if avail > 40.0 {
-                painter.galley(pos2(x + title_w + pad * 0.8, header.center().y - host_galley.size().y / 2.0), host_galley, DIM);
+            if let Some(well) = parts.address {
+                let editing = self.palette.as_ref().is_some_and(|p| p.field == Field::Address(node.id));
+                let radius = if reading { well.height() / 2.0 } else { (9.0 * self.zoom).min(well.height() / 2.0) };
+                painter.rect_filled(well, radius, DEEP);
+                // An input is found by its outline: Loose at rest, Thread while you type in it.
+                let outline = if editing {
+                    THREAD
+                } else if hover_part == Some(Part::Address) {
+                    CHALK
+                } else {
+                    LOOSE
+                };
+                painter.rect_stroke(well, radius, Stroke::new(1.5, outline), StrokeKind::Inside);
+                let mut tx = well.min.x + well.height() * 0.42;
+                let mut tr = well.max.x - well.height() * 0.42;
+                if reading {
+                    if let Some(f) = favicon {
+                        let r = Rect::from_center_size(pos2(tx + icon / 2.0, well.center().y), vec2(icon, icon));
+                        painter.image(f.id(), r, uv, Color32::WHITE);
+                        tx += icon + pad * 0.6;
+                    }
+                    // This is the field: say how to reach it from the keyboard.
+                    if well.width() > 420.0 {
+                        let key = painter.layout_no_wrap("Ctrl+K".to_string(), FontId::new(11.5, strong()), DIM);
+                        let chip = Rect::from_min_size(pos2(tr - key.size().x - 14.0, well.center().y - 11.0), vec2(key.size().x + 14.0, 22.0));
+                        painter.rect_stroke(chip, 7.0, Stroke::new(1.5, EDGE), StrokeKind::Inside);
+                        painter.galley(pos2(chip.min.x + 7.0, chip.center().y - key.size().y / 2.0), key, DIM);
+                        tr = chip.min.x - pad * 0.5;
+                    }
+                }
+                let mut job = LayoutJob::simple_singleline(shown_address(&node.url), FontId::proportional(font * 0.98), CHALK);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((tr - tx).max(10.0));
+                let address = painter.layout_job(job);
+                painter.galley(pos2(tx, well.center().y - address.size().y / 2.0), address, CHALK);
+            } else {
+                let host_galley = painter.layout_no_wrap(node.site(), FontId::proportional(font * 0.92), DIM);
+                let avail = right - x - host_galley.size().x - pad;
+                let mut job = LayoutJob::simple_singleline(
+                    node.label(),
+                    FontId::new(font, strong()),
+                    if lit { CHALK } else { SOFT },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(avail.max(10.0));
+                let title = painter.layout_job(job);
+                let ty = header.center().y - title.size().y / 2.0;
+                let title_w = title.size().x;
+                painter.galley(pos2(x, ty), title, CHALK);
+                if avail > 40.0 {
+                    painter.galley(pos2(x + title_w + pad * 0.8, header.center().y - host_galley.size().y / 2.0), host_galley, DIM);
+                }
             }
         }
-        if let Some(buttons) = buttons {
-            for (b, r) in buttons {
+        if let Some(parts) = &parts {
+            for &(b, r) in &parts.buttons {
                 let enabled = match b {
                     Btn::Back => node.can_back || self.parent_of(node.id).is_some(),
                     Btn::Forward => node.can_forward || self.newest_child(node.id).is_some(),
                     Btn::Reload => node.page.is_some(),
                     Btn::Freeze => node.frozen || node.texture.is_some(),
-                    Btn::Expand | Btn::Shrink | Btn::Close => true,
+                    Btn::Expand | Btn::Shrink | Btn::Close | Btn::Board => true,
                 };
                 let on = b == Btn::Freeze && (node.frozen || node.freezing.is_some());
                 self.draw_button(painter, b, r, enabled, hover_part == Some(Part::Button(b)), on);
@@ -457,7 +503,9 @@ impl Tangle {
 
     fn draw_minimap(&self, painter: &egui::Painter) {
         let (Some(rect), Some((wc, mc, scale))) = (self.minimap_rect(), self.minimap_map()) else { return };
-        painter.rect_filled(rect, PANEL_RADIUS, PANEL.gamma_multiply(0.94));
+        // Solid, like the other pieces that float: a page under it does not show through.
+        painter.add(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(100) }.as_shape(rect, PANEL_RADIUS));
+        painter.rect_filled(rect, PANEL_RADIUS, PANEL);
         painter.rect_stroke(rect, PANEL_RADIUS, Stroke::new(1.5, EDGE), StrokeKind::Inside);
         let map = |p: Pos2| mc + (p - wc) * scale;
         let clip = painter.with_clip_rect(rect.shrink(2.0));
@@ -490,10 +538,10 @@ impl Tangle {
         clip.rect_stroke(view, 2.0, Stroke::new(1.2, CHALK.gamma_multiply(0.7)), StrokeKind::Inside);
     }
 
-    /// An empty board: Bobbin, looking at the toolbar where a page starts.
+    /// An empty board: Bobbin, looking up at the field, where a page starts.
     fn empty_state(&self, painter: &egui::Painter) {
         let c = self.canvas.center();
-        bobbin(painter, c - vec2(0.0, 74.0), 170.0, [0.06, -0.2]);
+        bobbin(painter, c - vec2(0.0, 74.0), 170.0, [0.0, -0.22]);
         for (line, y) in [("Nothing here yet.", 12.0), ("Pull a thread.", 44.0)] {
             painter.text(c + vec2(0.0, y), egui::Align2::CENTER_CENTER, line, FontId::new(26.0, display()), CHALK);
         }
@@ -532,6 +580,15 @@ impl Tangle {
         painter.rect_stroke(rect, 999.0, Stroke::new(1.0, EDGE.gamma_multiply(fade)), StrokeKind::Inside);
         painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM.gamma_multiply(fade));
     }
+}
+
+/// A page's address as its card shows it: without the "https://" every
+/// address has, and without the lone slash after a site's name.
+pub(super) fn shown_address(url: &str) -> String {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    // "example.com/" is the site itself. "/tmp/" in a file's address is a folder.
+    let site_alone = |r: &&str| !r.strip_prefix("http://").unwrap_or(r).contains('/');
+    rest.strip_suffix('/').filter(site_alone).unwrap_or(rest).to_string()
 }
 
 /// The colour of a link. `state`: 0 plain, 1 under the pointer, 2 picked.
@@ -622,6 +679,20 @@ pub(super) fn bobbin(painter: &egui::Painter, center: Pos2, width: f32, look: [f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_shows_its_address_without_what_every_address_has() {
+        assert_eq!(shown_address("https://en.wikipedia.org/wiki/Leonhard_Euler"), "en.wikipedia.org/wiki/Leonhard_Euler");
+        assert_eq!(shown_address("https://example.com/"), "example.com");
+        assert_eq!(shown_address("https://example.com/?q=1"), "example.com/?q=1");
+    }
+
+    #[test]
+    fn an_address_that_is_not_https_says_so() {
+        assert_eq!(shown_address("http://localhost:3000/"), "http://localhost:3000");
+        assert_eq!(shown_address("file:///tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(shown_address(""), "");
+    }
 
     #[test]
     fn a_thread_you_are_not_on_is_loose() {

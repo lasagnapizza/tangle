@@ -2,7 +2,8 @@
 //!
 //! One hit test decides what the pointer is on. Only presses on a page's
 //! content (or inside the note being edited) leave the canvas; everything
-//! else (headers, grips, ports, links, empty space, the minimap) is ours.
+//! else (headers, addresses, grips, ports, links, empty space, the minimap)
+//! is ours.
 
 use super::*;
 use crate::keys;
@@ -93,10 +94,12 @@ impl Tangle {
                         Btn::Forward => Action::Forward(id),
                         Btn::Reload => Action::Reload(id),
                         Btn::Freeze => Action::Freeze(id, !frozen),
-                        Btn::Expand | Btn::Shrink => Action::Expand(Some(id)),
+                        Btn::Expand | Btn::Shrink | Btn::Board => Action::Expand(Some(id)),
                     });
                 }
             }
+            // A click on a card's address, not a drag: the field opens on it.
+            Drag::Address { id, .. } => self.actions.push(Action::Address(Some(id))),
             Drag::Move { id, moved: false } => {
                 // A plain click on one of several selected cards selects just that one.
                 if self.selected.len() > 1 && self.is_selected(id) {
@@ -167,6 +170,11 @@ impl Tangle {
                             self.resize_by(id, delta / self.zoom);
                         }
                         Drag::Minimap => self.minimap_jump(*p),
+                        // Far enough to be a drag: the address is part of the header, and
+                        // moves the card. A card filling the window stays put.
+                        Drag::Address { id, from } if p.distance(from) > 4.0 && self.node(id).is_some_and(|n| n.grow <= 0.0) => {
+                            self.drag = Drag::Move { id, moved: false };
+                        }
                         _ => {}
                     }
                     if let Some(id) = self.capture {
@@ -332,10 +340,14 @@ impl Tangle {
         if self.over_chrome(pos) {
             return;
         }
+        // A press anywhere else closes the list under the board's name, and still counts.
+        self.spool_open = false;
         if self.show_minimap
             && button == egui::PointerButton::Primary
             && self.minimap_rect().is_some_and(|r| r.contains(pos))
         {
+            // From a page that fills the window, the minimap is the way back to the board.
+            self.drop_expanded();
             self.minimap_bounds = Some(self.minimap_world());
             self.drag = Drag::Minimap;
             self.minimap_jump(pos);
@@ -437,6 +449,13 @@ impl Tangle {
                     }
                     Part::Port => Drag::Link(id),
                     Part::Button(b) => Drag::Button(id, b),
+                    // The page keeps the keyboard: it is its address being looked at.
+                    Part::Address => {
+                        if !self.is_selected(id) {
+                            self.select_only(id);
+                        }
+                        Drag::Address { id, from: pos }
+                    }
                     Part::Content => Drag::None,
                 };
             }
@@ -499,7 +518,7 @@ impl Tangle {
     /// Keys for the canvas itself, when no page or text field has the keyboard.
     pub(super) fn canvas_keys(&mut self, ctx: &egui::Context) {
         let page_focused = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
-        if page_focused || self.editing.is_some() || ctx.memory(|m| m.focused().is_some()) || self.want_url_focus {
+        if page_focused || self.editing.is_some() || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
         let mut out = Vec::new();

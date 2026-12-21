@@ -2,7 +2,7 @@
 //! per site for its favicon, and a small state file for what was open.
 //!
 //! ```text
-//! <data>/state.json            current board, sidebar and minimap
+//! <data>/state.json            current board, minimap and settings
 //! <data>/boards/<id>.json      a board: camera, cards, links
 //! <data>/thumbs/<id>/<node>.png   (a frozen page's at full size)
 //! <data>/favicons/<host>.png
@@ -75,8 +75,6 @@ fn is_origin(v: &[f32; 2]) -> bool {
 pub struct AppState {
     pub board: u64,
     #[serde(default = "yes")]
-    pub sidebar: bool,
-    #[serde(default = "yes")]
     pub minimap: bool,
     /// Search engine key (see app::ENGINES).
     #[serde(default = "default_search")]
@@ -93,7 +91,6 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             board: 0,
-            sidebar: true,
             minimap: true,
             search: default_search(),
             live_pages: default_live(),
@@ -114,7 +111,7 @@ fn default_live() -> usize {
     6
 }
 
-/// A board as the sidebar lists it.
+/// A board as the list under the board's name shows it.
 #[derive(Clone)]
 pub struct BoardInfo {
     pub id: u64,

@@ -4,8 +4,8 @@
 use super::*;
 use super::graph::ellipsize;
 
-/// Room left around a page in reading mode, in points.
-const READING_MARGIN: f32 = 14.0;
+/// Room left around a page in reading mode, in points: none, it is the whole window.
+const READING_MARGIN: f32 = 0.0;
 /// Below this zoom a page is too small to read: going into it brings the camera closer.
 const READABLE: f32 = 0.4;
 
@@ -32,8 +32,8 @@ fn reading_size(n: &Node, room: Vec2) -> Vec2 {
     if !n.frozen {
         return room;
     }
-    let s = (room.x / n.size.x).min((room.y - HEADER) / n.size.y).max(0.1);
-    vec2(n.size.x * s, n.size.y * s + HEADER)
+    let s = (room.x / n.size.x).min((room.y - READING_HEADER) / n.size.y).max(0.1);
+    vec2(n.size.x * s, n.size.y * s + READING_HEADER)
 }
 
 impl Tangle {
@@ -325,10 +325,10 @@ mod tests {
         let mut n = Node::new(1, Kind::Page, Pos2::ZERO, vec2(1000.0, 500.0));
         n.frozen = true;
         // Wide room: the height decides.
-        let big = reading_size(&n, vec2(3000.0, 1000.0 + HEADER));
-        assert_eq!(big, vec2(2000.0, 1000.0 + HEADER));
+        let big = reading_size(&n, vec2(3000.0, 1000.0 + READING_HEADER));
+        assert_eq!(big, vec2(2000.0, 1000.0 + READING_HEADER));
         // Tall room: the width decides.
         let big = reading_size(&n, vec2(1500.0, 3000.0));
-        assert_eq!(big, vec2(1500.0, 750.0 + HEADER));
+        assert_eq!(big, vec2(1500.0, 750.0 + READING_HEADER));
     }
 }

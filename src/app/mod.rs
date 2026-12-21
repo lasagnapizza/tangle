@@ -3,8 +3,8 @@
 //! `mod.rs` holds the state and the frame loop. The rest is split by concern:
 //! camera (coordinates), graph (cards, links, selection, history, boards),
 //! pages (live browsers), input (mouse and keyboard routing), draw (the
-//! canvas), chrome (toolbar, sidebar, palette, menus, toasts) and layout
-//! (outline and tidy).
+//! canvas), chrome (what floats over the board: its name, the one field, the
+//! dock, menus, toasts) and layout (outline and tidy).
 
 mod camera;
 mod chrome;
@@ -18,6 +18,7 @@ mod pages;
 mod theme;
 
 use crate::browser::Shared;
+use chrome::Field;
 use crate::store::{self, BoardInfo, Kind, SavedNode};
 use cef::*;
 use egui::{Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, TextureHandle, Vec2, pos2, vec2};
@@ -28,6 +29,8 @@ use theme::*;
 
 /// Page header height in world units (one world unit is one CSS pixel of a page).
 const HEADER: f32 = 34.0;
+/// The header of a page that fills the window: it is the only bar there is.
+const READING_HEADER: f32 = 46.0;
 const DEFAULT_SIZE: Vec2 = vec2(1024.0, 720.0);
 const MIN_SIZE: Vec2 = vec2(360.0, 240.0);
 const NOTE_SIZE: Vec2 = vec2(360.0, 230.0);
@@ -42,7 +45,7 @@ fn max_live() -> usize {
     LIVE.load(std::sync::atomic::Ordering::Relaxed).max(1)
 }
 
-/// Search engines the address bar can use: (key, name, address before the query).
+/// Search engines the field can use: (key, name, address before the query).
 const ENGINES: [(&str, &str, &str); 6] = [
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
     ("google", "Google", "https://www.google.com/search?q="),
@@ -204,9 +207,18 @@ impl Node {
         Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t))
     }
 
+    /// The header as it is shown: taller as the page grows into reading mode.
+    fn header_now(&self) -> f32 {
+        if !self.is_page() {
+            return 0.0;
+        }
+        let t = self.grow * self.grow * (3.0 - 2.0 * self.grow);
+        HEADER + (READING_HEADER - HEADER) * t.clamp(0.0, 1.0)
+    }
+
     fn content(&self) -> Rect {
         let f = self.full();
-        Rect::from_min_max(f.min + vec2(0.0, self.header()), f.max)
+        Rect::from_min_max(f.min + vec2(0.0, self.header_now()), f.max)
     }
 
     fn browser(&self) -> Option<cef::Browser> {
@@ -276,6 +288,8 @@ enum Btn {
     Expand,
     Shrink,
     Close,
+    /// The mark in a reading-mode header: back to the board.
+    Board,
 }
 
 /// What is under the pointer. Only `Content` of a page (or of the note being
@@ -287,6 +301,8 @@ enum Part {
     Grip,
     Port,
     Button(Btn),
+    /// The address in the header of a page in use.
+    Address,
 }
 
 /// What a held mouse button is doing on the canvas.
@@ -300,6 +316,8 @@ enum Drag {
     Link(u64),
     Button(u64, Btn),
     Minimap,
+    /// Pressed on a card's address: a click edits it, a drag moves the card.
+    Address { id: u64, from: Pos2 },
 }
 
 /// Something the user asked for, from a shortcut, the palette, a menu or a toast.
@@ -311,11 +329,13 @@ enum Action {
     ZoomOut,
     ZoomActual,
     NewPage,
-    FocusUrl,
+    /// Open the field on a page's address: this page, or (None) the active one.
+    Address(Option<u64>),
     NewNote(Option<Pos2>),
     NewPageAt(Pos2),
     Palette,
-    ToggleSidebar,
+    /// Open or close the list of boards and cards under the board's name.
+    ToggleSpool,
     ToggleMinimap,
     ToggleBranchAll,
     Tidy,
@@ -342,6 +362,8 @@ enum Action {
     RemoveEdge(u64, u64),
     Branch(u64, String),
     OpenUrl(String),
+    /// Send a page somewhere else: an address, or words to search for.
+    Navigate(u64, String),
     ShowFile(PathBuf),
     /// A card on another board: switch there and fly to it.
     OpenCard(u64, u64),
@@ -397,10 +419,15 @@ struct Toast {
     born: f64,
 }
 
+/// The one field, open: it finds cards, boards and commands, and takes addresses and searches.
 struct Palette {
+    /// What it was opened for, which decides what Enter does with the words themselves.
+    field: Field,
     query: String,
     index: usize,
     focus: bool,
+    /// Opened on an address: all of it starts selected, so typing replaces it.
+    select_all: bool,
     /// Cards on the other boards: (board, board name, card).
     others: Vec<(u64, String, SavedNode)>,
 }
@@ -436,11 +463,6 @@ pub struct Tangle {
     editing: Option<u64>,
     edit_mark: usize,
     branch_all: bool,
-    url_text: String,
-    url_bar: Id,
-    want_url_focus: bool,
-    /// Ctrl+T: Enter in the address bar opens a new page instead of navigating.
-    url_new_page: bool,
     /// Where "New page here" puts the next page (world).
     new_page_at: Option<Pos2>,
     /// The board asked to be fitted to the window when it opens.
@@ -456,9 +478,8 @@ pub struct Tangle {
     minimap_bounds: Option<Rect>,
     actions: Vec<Action>,
     canvas: Rect,
-    toolbar: Rect,
-    sidebar: Rect,
-    /// Floating UI drawn last frame (menus, bars, toasts): the canvas ignores the pointer there.
+    /// Floating UI drawn last frame (the board's name, the field, the dock,
+    /// menus, toasts): the canvas ignores the pointer there.
     overlays: Vec<Rect>,
     menu: Option<Menu>,
     drag: Drag,
@@ -470,7 +491,7 @@ pub struct Tangle {
     capture: Option<u64>,
     buttons: u32,
     hover_page: Option<u64>,
-    /// Card the sidebar outline is pointing at.
+    /// Card the outline under the board's name is pointing at.
     outline_hover: Option<u64>,
     pointer: Pos2,
     last_press: (f64, Pos2, u8, i32),
@@ -504,7 +525,8 @@ pub struct Tangle {
     layout_anim: Option<LayoutAnim>,
     renaming: Option<(u64, String, bool)>,
     confirm_delete: Option<u64>,
-    show_sidebar: bool,
+    /// The list of boards and cards under the board's name is open.
+    spool_open: bool,
     show_minimap: bool,
     title_sent: String,
     dirty: bool,
@@ -539,10 +561,6 @@ impl Tangle {
             editing: None,
             edit_mark: 0,
             branch_all: false,
-            url_text: String::new(),
-            url_bar: Id::unique("url-bar"),
-            want_url_focus: false,
-            url_new_page: false,
             new_page_at: None,
             fit_on_open: false,
             edit_focus: 0,
@@ -550,8 +568,6 @@ impl Tangle {
             minimap_bounds: None,
             actions: Vec::new(),
             canvas: Rect::NOTHING,
-            toolbar: Rect::NOTHING,
-            sidebar: Rect::NOTHING,
             overlays: Vec::new(),
             menu: None,
             drag: Drag::None,
@@ -584,7 +600,7 @@ impl Tangle {
             layout_anim: None,
             renaming: None,
             confirm_delete: None,
-            show_sidebar: state.sidebar,
+            spool_open: false,
             show_minimap: state.minimap,
             title_sent: String::new(),
             dirty: false,
@@ -617,7 +633,6 @@ impl Tangle {
     fn save_state(&self) {
         store::save_state(&store::AppState {
             board: self.board,
-            sidebar: self.show_sidebar,
             minimap: self.show_minimap,
             search: self.search.clone(),
             live_pages: self.live_pages,
@@ -726,19 +741,23 @@ impl eframe::App for Tangle {
         // App shortcuts win over pages.
         let page_has_keys = self.focused.and_then(|id| self.node(id)).is_some_and(|n| n.is_page());
         // Tab steps through cards when nothing else wants it (egui would move
-        // its own focus to the toolbar instead).
+        // its own focus to a button instead).
         let canvas_has_keys = !page_has_keys && !self.modal_open() && ctx.memory(|m| m.focused().is_none());
         let mut actions = Vec::new();
         raw.events.retain(|e| {
             let Event::Key { key, pressed, modifiers, .. } = e else { return true };
-            let action = if modifiers.command {
+            // Esc closes the list under the board's name, even while a page has the keyboard.
+            let closes_spool = *key == Key::Escape && self.spool_open && self.renaming.is_none() && self.menu.is_none() && !self.modal_open();
+            let action = if closes_spool {
+                Some(Action::ToggleSpool)
+            } else if modifiers.command {
                 match key {
-                    Key::L => Some(Action::FocusUrl),
+                    Key::L => Some(Action::Address(None)),
                     Key::T => Some(Action::NewPage),
                     Key::W => Some(Action::CloseActive),
                     Key::Q => Some(Action::Quit),
                     Key::K => Some(Action::Palette),
-                    Key::B if !page_has_keys || modifiers.shift => Some(Action::ToggleSidebar),
+                    Key::B if !page_has_keys || modifiers.shift => Some(Action::ToggleSpool),
                     Key::F => Some(Action::Find),
                     Key::Num0 => Some(Action::Fit),
                     Key::Num1 => Some(Action::ZoomActual),
@@ -772,7 +791,7 @@ impl eframe::App for Tangle {
         self.actions.extend(actions);
 
         // Everything else typed goes to the focused page, unless egui has a text field.
-        let egui_typing = ctx.memory(|m| m.focused().is_some()) || self.want_url_focus || self.modal_open();
+        let egui_typing = ctx.memory(|m| m.focused().is_some()) || self.modal_open();
         if page_has_keys && !egui_typing {
             let mut rest = Vec::with_capacity(raw.events.len());
             for e in raw.events.drain(..) {
@@ -822,14 +841,8 @@ impl eframe::App for Tangle {
             self.title_sent = title;
         }
 
+        // The board is the whole window. Everything else floats over it.
         let overlays = std::mem::take(&mut self.overlays);
-        self.toolbar(ui);
-        if self.show_sidebar {
-            self.sidebar_panel(ui);
-        } else {
-            self.sidebar = Rect::NOTHING;
-        }
-
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
@@ -866,6 +879,7 @@ impl eframe::App for Tangle {
             });
 
         self.overlays.clear();
+        self.floating(&ctx);
         self.draw_menu(&ctx);
         self.draw_find(&ctx);
         self.draw_toasts(&ctx, now);
@@ -906,7 +920,26 @@ impl eframe::App for Tangle {
 
 #[cfg(test)]
 mod tests {
-    use super::to_url;
+    use super::*;
+
+    #[test]
+    fn a_page_header_grows_with_it_into_reading_mode() {
+        let mut n = Node::new(1, Kind::Page, pos2(100.0, 100.0), vec2(1024.0, 720.0));
+        assert_eq!(n.content().min.y - n.full().min.y, HEADER);
+        n.big = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0));
+        n.grow = 1.0;
+        assert_eq!(n.content().min.y - n.full().min.y, READING_HEADER);
+        // Where it rests on the board stays as it was.
+        assert_eq!(n.rest().height(), 720.0 + HEADER);
+    }
+
+    #[test]
+    fn a_note_has_no_header_at_any_size() {
+        let mut n = Node::new(1, Kind::Note, Pos2::ZERO, vec2(360.0, 230.0));
+        n.big = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0));
+        n.grow = 1.0;
+        assert_eq!(n.header_now(), 0.0);
+    }
 
     #[test]
     fn addresses() {

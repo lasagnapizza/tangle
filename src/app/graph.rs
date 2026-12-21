@@ -234,27 +234,23 @@ impl Tangle {
         (grip, port)
     }
 
-    /// Screen rects of a page's header buttons, or None when the header is too small for them.
-    pub(super) fn header_buttons(&self, n: &Node) -> Option<[(Btn, Rect); 6]> {
+    /// A page's header on screen: from the card's top to where the page starts.
+    pub(super) fn header_rect(&self, n: &Node) -> Rect {
+        let full = self.rect_w2s(n.full());
+        Rect::from_min_max(full.min, pos2(full.max.x, self.rect_w2s(n.content()).min.y))
+    }
+
+    /// What a page's header shows now, or None when it is too small for any of it.
+    /// A card at rest shows its title alone: its buttons come when it is picked,
+    /// in use, or under the pointer (`hovered`), and its address when it is in use.
+    pub(super) fn header_parts(&self, n: &Node, hovered: bool) -> Option<HeaderParts> {
         if !n.is_page() {
             return None;
         }
-        let full = self.rect_w2s(n.full());
-        let size = HEADER * self.zoom;
-        if size < 16.0 {
-            return None;
-        }
-        let x0 = full.max.x - size * 6.0 - 12.0 * self.zoom * 0.4;
-        let at = |k: f32| Rect::from_min_size(pos2(x0 + size * k, full.min.y), vec2(size, size));
-        let expand = if self.expanded == Some(n.id) { Btn::Shrink } else { Btn::Expand };
-        Some([
-            (Btn::Back, at(0.0)),
-            (Btn::Forward, at(1.0)),
-            (Btn::Reload, at(2.0)),
-            (Btn::Freeze, at(3.0)),
-            (expand, at(4.0)),
-            (Btn::Close, at(5.0)),
-        ])
+        let reading = self.expanded == Some(n.id);
+        let in_use = self.focused == Some(n.id);
+        let buttons = reading || in_use || hovered || self.is_selected(n.id);
+        lay_header(self.header_rect(n), reading, buttons, !n.frozen && (in_use || reading))
     }
 
     /// The card under a screen point, topmost first, and which part of it.
@@ -288,10 +284,14 @@ impl Tangle {
                 // A frozen page is a picture: it handles like a note.
                 return Some((n.id, if n.frozen { Part::Header } else { Part::Content }));
             }
-            if let Some(buttons) = self.header_buttons(n)
-                && let Some((b, _)) = buttons.iter().find(|(_, r)| r.contains(p))
-            {
-                return Some((n.id, Part::Button(*b)));
+            // The pointer is on this card, so its buttons show.
+            if let Some(parts) = self.header_parts(n, true) {
+                if let Some((b, _)) = parts.buttons.iter().find(|(_, r)| r.contains(p)) {
+                    return Some((n.id, Part::Button(*b)));
+                }
+                if parts.address.is_some_and(|r| r.contains(p)) {
+                    return Some((n.id, Part::Address));
+                }
             }
             return Some((n.id, Part::Header));
         }
@@ -336,9 +336,9 @@ impl Tangle {
         best
     }
 
-    /// Toolbar, sidebar and floating UI (menus, bars, toasts).
+    /// What floats over the board: its name, the field, the dock, menus, bars, toasts.
     pub(super) fn over_chrome(&self, p: Pos2) -> bool {
-        self.toolbar.contains(p) || self.sidebar.contains(p) || self.overlays.iter().any(|r| r.contains(p))
+        self.overlays.iter().any(|r| r.contains(p))
     }
 
     /// Anything that is not canvas: chrome, and the minimap.
@@ -667,8 +667,9 @@ impl Tangle {
         self.unload_board();
         self.boards = store::list_boards();
         self.load_board(id);
+        // Its name is ready to be typed over, in the list under the board's name.
         self.renaming = Some((id, name, true));
-        self.show_sidebar = true;
+        self.spool_open = true;
         self.save_state();
     }
 
@@ -773,6 +774,43 @@ impl Tangle {
         }
     }
 
+    // ---- the field -------------------------------------------------------
+
+    /// Opens the one field for `field`. Asked again for what it is already
+    /// open for, it closes.
+    pub(super) fn open_field(&mut self, field: Field) {
+        self.new_page_at = None;
+        let open = self.palette.take();
+        if open.as_ref().is_some_and(|p| p.field == field) {
+            return;
+        }
+        let others = match open {
+            Some(p) => p.others,
+            None => {
+                // Cards on the other boards, so search reaches everything.
+                let mut others = Vec::new();
+                let (current, boards) = (self.board, self.boards.clone());
+                for b in boards.iter().filter(|b| b.id != current) {
+                    let Some(data) = store::load_board(b.id) else { continue };
+                    for n in data.nodes {
+                        if n.kind == Kind::Page {
+                            self.ensure_favicon(&site_of(&n.url));
+                        }
+                        others.push((b.id, data.name.clone(), n));
+                    }
+                }
+                others
+            }
+        };
+        // On a page's address, the field starts with it, all selected.
+        let query = match field {
+            Field::Address(id) => self.node(id).map(|n| n.url.clone()).unwrap_or_default(),
+            Field::Anything | Field::NewPage => String::new(),
+        };
+        let select_all = !query.is_empty();
+        self.palette = Some(Palette { field, query, index: 0, focus: true, select_all, others });
+    }
+
     // ---- actions --------------------------------------------------------
 
     pub(super) fn run_actions(&mut self, ctx: &egui::Context) {
@@ -804,16 +842,16 @@ impl Tangle {
                     let pan = self.canvas.size() / 2.0 - center.to_vec2();
                     self.fly_to(pan, 1.0);
                 }
-                Action::NewPage => {
-                    self.url_new_page = true;
-                    self.want_url_focus = true;
-                }
+                Action::NewPage => self.open_field(Field::NewPage),
                 Action::NewPageAt(p) => {
+                    self.open_field(Field::NewPage);
                     self.new_page_at = Some(p);
-                    self.url_new_page = true;
-                    self.want_url_focus = true;
                 }
-                Action::FocusUrl => self.want_url_focus = true,
+                Action::Address(id) => {
+                    // A frozen page is a picture: there is nothing to send anywhere.
+                    let page = id.or(self.active_page()).filter(|id| self.node(*id).is_some_and(|n| n.is_page() && !n.frozen));
+                    self.open_field(page.map_or(Field::NewPage, Field::Address));
+                }
                 Action::NewNote(at) => {
                     self.end_editing();
                     self.checkpoint();
@@ -822,29 +860,8 @@ impl Tangle {
                     let id = self.add_note(at, "", color);
                     self.start_editing(id);
                 }
-                Action::Palette => {
-                    if self.palette.is_some() {
-                        self.palette = None;
-                    } else {
-                        // Cards on the other boards, so search reaches everything.
-                        let mut others = Vec::new();
-                        let (current, boards) = (self.board, self.boards.clone());
-                        for b in boards.iter().filter(|b| b.id != current) {
-                            let Some(data) = store::load_board(b.id) else { continue };
-                            for n in data.nodes {
-                                if n.kind == Kind::Page {
-                                    self.ensure_favicon(&site_of(&n.url));
-                                }
-                                others.push((b.id, data.name.clone(), n));
-                            }
-                        }
-                        self.palette = Some(Palette { query: String::new(), index: 0, focus: true, others });
-                    }
-                }
-                Action::ToggleSidebar => {
-                    self.show_sidebar = !self.show_sidebar;
-                    self.save_state();
-                }
+                Action::Palette => self.open_field(Field::Anything),
+                Action::ToggleSpool => self.spool_open = !self.spool_open,
                 Action::ToggleMinimap => {
                     self.show_minimap = !self.show_minimap;
                     self.save_state();
@@ -898,7 +915,7 @@ impl Tangle {
                 Action::NewBoard => self.new_board(),
                 Action::RenameBoard(id) => {
                     let name = self.boards.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_default();
-                    self.show_sidebar = true;
+                    self.spool_open = true;
                     self.renaming = Some((id, name, true));
                 }
                 Action::DeleteBoard(id) => self.confirm_delete = Some(id),
@@ -957,9 +974,14 @@ impl Tangle {
                 Action::Expand(id) => self.toggle_expand(id),
                 Action::Follow(id) => self.follow(id),
                 Action::Reveal(id) => self.reveal(id),
-                Action::OpenUrl(text) => {
-                    self.url_new_page = false;
-                    self.open_root(&to_url(&text));
+                Action::OpenUrl(text) => self.open_root(&to_url(&text)),
+                Action::Navigate(id, text) => {
+                    let url = to_url(&text);
+                    match self.node(id).and_then(|n| n.browser()).and_then(|b| b.main_frame()) {
+                        Some(frame) => frame.load_url(Some(&CefString::from(url.as_str()))),
+                        // Asleep or frozen: there is no page to send anywhere.
+                        None => self.open_root(&url),
+                    }
                 }
                 Action::ShowFile(path) => {
                     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or(path);
@@ -1044,13 +1066,13 @@ pub(super) fn write_welcome_board(id: u64) {
             note(
                 3,
                 [0.0, 390.0],
-                290.0,
+                320.0,
                 2,
-                "# Getting around\n\n- Drag empty space or scroll to pan\n- Ctrl+scroll or pinch to zoom\n- Double-click a page's title (or Ctrl+E) to fill the window with it\n- Esc steps back out, Alt+Left goes back to the card a page came from\n- Ctrl+0 shows the whole board",
+                "# Getting around\n\n- Drag empty space or scroll to pan\n- Ctrl+scroll or pinch to zoom\n- Double-click a page's title (or Ctrl+E) to fill the window with it\n- Esc steps back out, Alt+Left goes back to the card a page came from\n- Ctrl+0 shows the whole board\n- The board's name, top left, lists your boards and this board's cards",
             ),
             note(
                 4,
-                [0.0, 740.0],
+                [0.0, 770.0],
                 330.0,
                 1,
                 "# Make it yours\n\n- Double-click empty canvas for a note\n- Drag the dot on a card's right edge onto another card to link them\n- Shift-drag to select several cards\n- Ctrl+K finds any page, board or command",
@@ -1061,6 +1083,62 @@ pub(super) fn write_welcome_board(id: u64) {
         updated: store::now_secs(),
     };
     store::save_board(id, &board);
+}
+
+/// Where the parts of a page's header sit, on screen.
+pub(super) struct HeaderParts {
+    /// The buttons that show, left to right.
+    pub buttons: Vec<(Btn, Rect)>,
+    /// From where to where the title or the address can go, between what sits at the sides.
+    pub room: (f32, f32),
+    /// The address of a page in use, when there is room for it.
+    pub address: Option<Rect>,
+}
+
+/// Lays out a header. On the board the six buttons sit at the right, and the
+/// address of a page in use takes the room before them. In reading mode the
+/// header is the only bar: the mark and the ways around sit left of the
+/// address, and what acts on the card sits right of it. None when the header
+/// is too small for any of it.
+pub(super) fn lay_header(header: Rect, reading: bool, buttons: bool, address: bool) -> Option<HeaderParts> {
+    let s = header.height();
+    if s < 16.0 {
+        return None;
+    }
+    let pad = s * 12.0 / HEADER;
+    let at = |x: f32| Rect::from_min_size(pos2(x, header.min.y), vec2(s, s));
+    let mut out = Vec::new();
+    let (mut left, mut right) = (header.min.x + pad, header.max.x - pad * 0.4);
+    if reading {
+        let mark = Rect::from_min_size(pos2(header.min.x + pad * 0.3, header.min.y), vec2(s * 1.5, s));
+        out.push((Btn::Board, mark));
+        let mut x = mark.max.x;
+        for b in [Btn::Back, Btn::Forward, Btn::Reload] {
+            out.push((b, at(x)));
+            x += s;
+        }
+        left = x + pad * 0.4;
+        let x0 = right - s * 3.0;
+        for (k, b) in [Btn::Freeze, Btn::Shrink, Btn::Close].into_iter().enumerate() {
+            out.push((b, at(x0 + s * k as f32)));
+        }
+        right = x0 - pad * 0.4;
+    } else {
+        // The favicon comes first.
+        left += s * 0.46 + pad * 0.6;
+        if buttons {
+            let x0 = right - s * 6.0;
+            for (k, b) in [Btn::Back, Btn::Forward, Btn::Reload, Btn::Freeze, Btn::Expand, Btn::Close].into_iter().enumerate() {
+                out.push((b, at(x0 + s * k as f32)));
+            }
+            right = x0 - pad * 0.3;
+        }
+    }
+    let address = (address && right - left >= s * 3.5).then(|| {
+        let inset = (s * 0.15).round();
+        Rect::from_min_max(pos2(left, header.min.y + inset), pos2(right, header.max.y - inset))
+    });
+    Some(HeaderParts { buttons: out, room: (left, right), address })
 }
 
 fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -1111,6 +1189,74 @@ mod tests {
 
     fn step(nodes: Vec<SavedNode>, edges: Vec<(u64, u64)>, pictures: Vec<Picture>) -> Snapshot {
         Snapshot { nodes, edges, pictures }
+    }
+
+    fn header(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(pos2(100.0, 50.0), vec2(width, height))
+    }
+
+    fn order(parts: &HeaderParts) -> Vec<Btn> {
+        parts.buttons.iter().map(|(b, _)| *b).collect()
+    }
+
+    #[test]
+    fn on_the_board_the_six_buttons_sit_at_the_right_after_the_address() {
+        let h = header(800.0, HEADER);
+        let parts = lay_header(h, false, true, true).expect("a header this size has buttons");
+        assert_eq!(order(&parts), [Btn::Back, Btn::Forward, Btn::Reload, Btn::Freeze, Btn::Expand, Btn::Close]);
+        let address = parts.address.expect("a page in use shows its address");
+        assert!(address.min.x > h.min.x + HEADER * 0.5, "room for the favicon: {address:?}");
+        assert!(address.max.x <= parts.buttons[0].1.min.x);
+        assert!(parts.buttons[5].1.max.x <= h.max.x);
+        assert!(parts.buttons.iter().all(|(_, r)| h.contains_rect(*r)));
+    }
+
+    #[test]
+    fn in_reading_mode_the_ways_around_sit_left_of_the_address() {
+        let h = header(1440.0, READING_HEADER);
+        let parts = lay_header(h, true, true, true).expect("the only bar there is");
+        assert_eq!(order(&parts), [Btn::Board, Btn::Back, Btn::Forward, Btn::Reload, Btn::Freeze, Btn::Shrink, Btn::Close]);
+        let address = parts.address.expect("the address is the middle of the bar");
+        for (b, r) in &parts.buttons[..4] {
+            assert!(r.max.x <= address.min.x, "{b:?} is left of the address");
+        }
+        for (b, r) in &parts.buttons[4..] {
+            assert!(r.min.x >= address.max.x, "{b:?} is right of the address");
+        }
+        assert!(address.width() > 900.0, "the address takes the room that is left: {}", address.width());
+    }
+
+    #[test]
+    fn nothing_in_a_header_sits_on_anything_else() {
+        for (h, reading) in [(header(800.0, HEADER), false), (header(1440.0, READING_HEADER), true), (header(520.0, 20.0), false)] {
+            let parts = lay_header(h, reading, true, true).unwrap();
+            let mut all: Vec<Rect> = parts.buttons.iter().map(|(_, r)| *r).collect();
+            all.extend(parts.address);
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} and {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_card_gives_up_its_address_before_its_buttons() {
+        let parts = lay_header(header(280.0, HEADER), false, true, true).unwrap();
+        assert_eq!(parts.buttons.len(), 6);
+        assert!(parts.address.is_none());
+    }
+
+    #[test]
+    fn a_card_at_rest_shows_no_buttons_and_no_address() {
+        let parts = lay_header(header(800.0, HEADER), false, false, false).unwrap();
+        assert!(parts.buttons.is_empty());
+        assert!(parts.address.is_none());
+    }
+
+    #[test]
+    fn a_header_too_small_to_hit_has_nothing_in_it() {
+        assert!(lay_header(header(300.0, 12.0), false, true, true).is_none());
     }
 
     #[test]

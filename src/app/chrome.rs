@@ -1,162 +1,213 @@
-//! The UI around the canvas: toolbar, sidebar, menus, find bar, toasts,
-//! the command palette and the delete-board dialog.
+//! What floats over the board: its name with the list of boards and cards
+//! under it, the one field (at rest, and open as the palette), zoom, the dock,
+//! menus, the find bar, toasts and the dialogs.
 
 use super::*;
 use super::graph::ellipsize;
 use egui::{Align, Align2, FontId, Layout, RichText, Stroke, StrokeKind};
 
 impl Tangle {
-    // ---- toolbar --------------------------------------------------------
+    // ---- what floats over the board ------------------------------------
 
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::new()
-            .fill(PANEL)
-            .inner_margin(egui::Margin::symmetric(10, 7))
-            .stroke(Stroke::new(1.0, EDGE));
-        let resp = egui::Panel::top("toolbar").frame(frame).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let r = icon_button(ui, self.show_sidebar, |p, r, c| {
-                    let r = r.shrink2(vec2(r.width() * 0.22, r.height() * 0.27));
-                    p.rect_stroke(r, 2.5, Stroke::new(1.4, c), StrokeKind::Inside);
-                    p.line_segment([pos2(r.min.x + r.width() * 0.36, r.min.y), pos2(r.min.x + r.width() * 0.36, r.max.y)], Stroke::new(1.4, c));
-                });
-                if r.on_hover_text("Sidebar  (Ctrl+B)").clicked() {
-                    self.actions.push(Action::ToggleSidebar);
-                }
-                if !self.show_sidebar {
-                    brand(ui, 16.0);
-                }
-                ui.add_space(4.0);
-
-                let active = self.active_page();
-                if !ui.ctx().memory(|m| m.has_focus(self.url_bar)) {
-                    self.url_text = if self.url_new_page {
-                        String::new()
-                    } else {
-                        active.and_then(|id| self.node(id)).map(|n| n.url.clone()).unwrap_or_default()
-                    };
-                }
-                if let Some(f) = active
-                    .and_then(|id| self.node(id))
-                    .and_then(|n| self.favicons.get(&n.site()))
-                    .and_then(|t| t.as_ref())
-                    .filter(|_| !self.url_new_page)
-                {
-                    ui.add(egui::Image::new((f.id(), vec2(16.0, 16.0))));
-                }
-                let hint = if self.url_new_page || active.is_none() {
-                    "Open a new page: search or type an address"
-                } else {
-                    "Search or type an address"
-                };
-                let width = (ui.available_width() - 640.0).clamp(220.0, 640.0);
-                let edit = egui::TextEdit::singleline(&mut self.url_text)
-                    .id(self.url_bar)
-                    .hint_text(hint)
-                    .desired_width(width)
-                    .margin(egui::Margin::symmetric(10, 6));
-                let resp = ui.add(edit);
-                // An input is found by its outline: Loose at rest, Thread while you type in it.
-                let outline = if resp.has_focus() { Stroke::new(1.5, THREAD) } else { Stroke::new(1.0, LOOSE) };
-                ui.painter().rect_stroke(resp.rect, 10.0, outline, StrokeKind::Inside);
-                if self.want_url_focus {
-                    self.want_url_focus = false;
-                    resp.request_focus();
-                    if self.url_new_page {
-                        self.url_text.clear();
-                    }
-                }
-                if resp.lost_focus() {
-                    if ui.input(|i| i.key_pressed(Key::Enter)) && !self.url_text.trim().is_empty() {
-                        let url = to_url(&self.url_text);
-                        let target = if self.url_new_page { None } else { active };
-                        match target.and_then(|id| self.node(id)).and_then(|n| n.browser()) {
-                            Some(b) => {
-                                if let Some(f) = b.main_frame() {
-                                    f.load_url(Some(&CefString::from(url.as_str())));
-                                }
-                            }
-                            None => self.open_root(&url),
-                        }
-                    } else {
-                        self.new_page_at = None;
-                    }
-                    self.url_new_page = false;
-                }
-                if ui.button("+ Page").on_hover_text("Open a new page  (Ctrl+T)").clicked() {
-                    self.actions.push(Action::NewPage);
-                }
-                if ui.button("+ Note").on_hover_text("Add a note  (N, or double-click the canvas)").clicked() {
-                    self.actions.push(Action::NewNote(None));
-                }
-                // On, it is the one Thread button in the toolbar.
-                let (ink, fill) = if self.branch_all { (NIGHT, THREAD) } else { (SOFT, Color32::TRANSPARENT) };
-                if ui
-                    .add(egui::Button::new(RichText::new("Branch every link").color(ink)).fill(fill))
-                    .on_hover_text("Every link you click opens as a new linked card.\nOff: only Ctrl-click, middle-click or the menu branch.")
-                    .clicked()
-                {
-                    self.actions.push(Action::ToggleBranchAll);
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let gear = icon_button(ui, self.settings_open, |p, r, c| {
-                        let center = r.center();
-                        for k in 0..8 {
-                            let a = k as f32 * std::f32::consts::TAU / 8.0;
-                            let d = vec2(a.cos(), a.sin());
-                            p.line_segment([center + d * 5.0, center + d * 7.5], Stroke::new(2.2, c));
-                        }
-                        p.circle_stroke(center, 5.0, Stroke::new(1.6, c));
-                        p.circle_filled(center, 1.6, c);
-                    });
-                    if gear.on_hover_text("Settings  (Ctrl+,)").clicked() {
-                        self.actions.push(Action::Settings);
-                    }
-                    let zoom = ui
-                        .add(egui::Button::new(RichText::new(format!("{:.0}%", self.zoom * 100.0)).color(DIM)).frame(false))
-                        .on_hover_text("Click: fit the board (Ctrl+0)\nRight-click: 100% (Ctrl+1)");
-                    if zoom.clicked() {
-                        self.actions.push(Action::Fit);
-                    }
-                    if zoom.secondary_clicked() {
-                        self.actions.push(Action::ZoomActual);
-                    }
-                    let search = ui.add(
-                        egui::Button::new(RichText::new("Search or run a command").color(DIM))
-                            .shortcut_text("Ctrl+K")
-                            .min_size(vec2(230.0, 0.0)),
-                    );
-                    if search.clicked() {
-                        self.actions.push(Action::Palette);
-                    }
-                });
-            });
-        });
-        self.toolbar = resp.response.rect;
+    /// The board is the whole window, and these float over it: its name (boards
+    /// and the outline open from it), the one field, zoom and settings, and the
+    /// dock. A page that fills the window has its own header for a bar, so
+    /// they step aside for it.
+    pub(super) fn floating(&mut self, ctx: &egui::Context) {
+        self.outline_hover = None;
+        if self.expanded.is_some() {
+            // Ctrl+B still brings the list, under the page's bar.
+            if self.spool_open {
+                self.draw_boards(ctx, self.canvas.min + vec2(16.0, READING_HEADER + 10.0));
+            }
+            return;
+        }
+        let spool = self.draw_spool(ctx);
+        let zoom = self.draw_zoom(ctx);
+        if let Some(rect) = field_rect(self.canvas, spool.max.x + 12.0, zoom.min.x - 12.0) {
+            self.draw_field(ctx, rect);
+        }
+        self.draw_dock(ctx);
+        if self.spool_open {
+            self.draw_boards(ctx, spool.left_bottom() + vec2(0.0, 8.0));
+        }
     }
 
-    // ---- sidebar --------------------------------------------------------
+    /// The mark and the board's name, top left: where the sidebar went.
+    fn draw_spool(&mut self, ctx: &egui::Context) -> Rect {
+        let name = if self.board_name.trim().is_empty() { "Untitled board".to_string() } else { self.board_name.clone() };
+        let count = self.nodes.len().to_string();
+        let open = self.spool_open;
+        let mut clicked = false;
+        let area = egui::Area::new(Id::unique("spool"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(self.canvas.min + vec2(16.0, 14.0))
+            .show(ctx, |ui| {
+                pill().show(ui, |ui| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::new(15.5, display()), CHALK);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(240.0);
+                    let title = ui.painter().layout_job(job);
+                    let cards = ui.painter().layout_no_wrap(count, FontId::new(12.0, strong()), DIM);
+                    let width = 12.0 + 40.0 + 10.0 + title.size().x + 8.0 + cards.size().x + 8.0 + 12.0 + 14.0;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(width, 41.0), Sense::click());
+                    let p = ui.painter();
+                    if open || resp.hovered() {
+                        p.rect_filled(rect.shrink(3.0), 18.0, if resp.hovered() { EDGE } else { ROW });
+                    }
+                    super::draw::bobbin(p, pos2(rect.min.x + 32.0, rect.center().y), 40.0, [0.18, 0.0]);
+                    let mut x = rect.min.x + 62.0;
+                    let (tw, cw) = (title.size().x, cards.size().x);
+                    p.galley(pos2(x, rect.center().y - title.size().y / 2.0), title, CHALK);
+                    x += tw + 8.0;
+                    p.galley(pos2(x, rect.center().y - cards.size().y / 2.0 + 1.0), cards, DIM);
+                    x += cw + 8.0 + 6.0;
+                    // A chevron: down when shut, up when open.
+                    let (c, d) = (pos2(x, rect.center().y), if open { -1.0 } else { 1.0 });
+                    let s = Stroke::new(1.6, DIM);
+                    p.line_segment([c + vec2(-4.0, -2.0 * d), c + vec2(0.0, 2.0 * d)], s);
+                    p.line_segment([c + vec2(0.0, 2.0 * d), c + vec2(4.0, -2.0 * d)], s);
+                    clicked = resp.on_hover_text("Your boards, and what is on this one  (Ctrl+B)").clicked();
+                });
+            });
+        if clicked {
+            self.actions.push(Action::ToggleSpool);
+        }
+        self.overlays.push(area.response.rect);
+        area.response.rect
+    }
 
-    pub(super) fn sidebar_panel(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::new()
-            .fill(PANEL)
-            .inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 10 })
-            .stroke(Stroke::new(1.0, EDGE));
-        self.outline_hover = None;
-        let resp = egui::Panel::left("sidebar").exact_size(250.0).resizable(false).frame(frame).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                brand(ui, 21.0);
-            });
-            ui.add_space(10.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                self.board_list(ui);
-                ui.add_space(14.0);
-                self.card_list(ui);
-            });
+    /// The one field at rest, top middle. Open, it is the palette: `draw_palette`.
+    fn draw_field(&mut self, ctx: &egui::Context, rect: Rect) {
+        let mut clicked = false;
+        let area = egui::Area::new(Id::unique("field")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
+            let p = ui.painter();
+            p.add(float_shadow().as_shape(r, 22.0));
+            p.rect_filled(r, 22.0, DEEP);
+            // An input is found by its outline.
+            p.rect_stroke(r, 22.0, Stroke::new(1.5, if resp.hovered() { CHALK } else { LOOSE }), StrokeKind::Inside);
+            let glass = pos2(r.min.x + 23.0, r.center().y - 1.0);
+            p.circle_stroke(glass, 5.2, Stroke::new(1.6, DIM));
+            p.line_segment([glass + vec2(3.9, 3.9), glass + vec2(7.4, 7.4)], Stroke::new(1.6, DIM));
+            let key = p.layout_no_wrap("Ctrl+K".to_string(), FontId::new(11.5, strong()), DIM);
+            let chip = Rect::from_min_size(pos2(r.max.x - 12.0 - key.size().x - 14.0, r.center().y - 11.0), vec2(key.size().x + 14.0, 22.0));
+            let mut right = r.max.x - 16.0;
+            if r.width() >= 300.0 {
+                p.rect_stroke(chip, 7.0, Stroke::new(1.5, EDGE), StrokeKind::Inside);
+                p.galley(pos2(chip.min.x + 7.0, chip.center().y - key.size().y / 2.0), key, DIM);
+                right = chip.min.x - 10.0;
+            }
+            let words = if r.width() >= 440.0 { "Search, type an address, or run a command" } else { "Search or type an address" };
+            let mut job = egui::text::LayoutJob::simple_singleline(words.to_string(), FontId::proportional(14.5), DIM);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((right - r.min.x - 42.0).max(10.0));
+            let hint = p.layout_job(job);
+            p.galley(pos2(r.min.x + 42.0, r.center().y - hint.size().y / 2.0), hint, DIM);
+            clicked = resp.on_hover_text("Find a card, a board or a command, or open a page").clicked();
         });
-        self.sidebar = resp.response.rect;
+        if clicked {
+            self.actions.push(Action::Palette);
+        }
+        self.overlays.push(area.response.rect);
+    }
+
+    /// Zoom and settings, top right.
+    fn draw_zoom(&mut self, ctx: &egui::Context) -> Rect {
+        let mut out = Vec::new();
+        let area = egui::Area::new(Id::unique("zoom"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(pos2(self.canvas.max.x - 16.0, self.canvas.min.y + 14.0))
+            .show(ctx, |ui| {
+                pill().inner_margin(egui::Margin { left: 8, right: 7, top: 7, bottom: 7 }).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let zoom = ui
+                            .add(egui::Button::new(RichText::new(format!("{:.0}%", self.zoom * 100.0)).color(DIM)).frame(false).min_size(vec2(46.0, 27.0)))
+                            .on_hover_text("Click: fit the board (Ctrl+0)\nRight-click: 100% (Ctrl+1)");
+                        if zoom.clicked() {
+                            out.push(Action::Fit);
+                        }
+                        if zoom.secondary_clicked() {
+                            out.push(Action::ZoomActual);
+                        }
+                        let gear = icon_button(ui, self.settings_open, |p, r, c| {
+                            let center = r.center();
+                            for k in 0..8 {
+                                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                                let d = vec2(a.cos(), a.sin());
+                                p.line_segment([center + d * 5.0, center + d * 7.5], Stroke::new(2.2, c));
+                            }
+                            p.circle_stroke(center, 5.0, Stroke::new(1.6, c));
+                            p.circle_filled(center, 1.6, c);
+                        });
+                        if gear.on_hover_text("Settings  (Ctrl+,)").clicked() {
+                            out.push(Action::Settings);
+                        }
+                    });
+                });
+            });
+        self.actions.extend(out);
+        self.overlays.push(area.response.rect);
+        area.response.rect
+    }
+
+    /// New page, new note and Arrange, bottom left.
+    fn draw_dock(&mut self, ctx: &egui::Context) {
+        let mut out = None;
+        let area = egui::Area::new(Id::unique("dock"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(pos2(self.canvas.min.x + 16.0, self.canvas.max.y - 16.0))
+            .show(ctx, |ui| {
+                pill().inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if dock_button(ui, "Page", DockIcon::Plus, true).on_hover_text("Open a new page  (Ctrl+T)").clicked() {
+                            out = Some(Action::NewPage);
+                        }
+                        if dock_button(ui, "Note", DockIcon::Plus, true).on_hover_text("Add a note  (N, or double-click the board)").clicked() {
+                            out = Some(Action::NewNote(None));
+                        }
+                        if dock_button(ui, "Arrange", DockIcon::Tree, false).on_hover_text("Arrange the cards as a tree").clicked() {
+                            out = Some(Action::Tidy);
+                        }
+                    });
+                });
+            });
+        self.actions.extend(out);
+        self.overlays.push(area.response.rect);
+    }
+
+    /// The list under the board's name: your boards, the cards on this one, and
+    /// the board's own setting.
+    fn draw_boards(&mut self, ctx: &egui::Context, at: Pos2) {
+        let room = (self.canvas.max.y - at.y - 150.0).max(180.0);
+        let mut branch_all = self.branch_all;
+        let area = egui::Area::new(Id::unique("boards")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 10 })
+                .corner_radius(18.0)
+                .show(ui, |ui| {
+                    ui.set_width(272.0);
+                    egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                        self.board_list(ui);
+                        ui.add_space(12.0);
+                        self.card_list(ui);
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    if switch_row(ui, "Branch every link", branch_all)
+                        .on_hover_text("On this board, every link you click opens as a new linked card.\nOff: only Ctrl-click, middle-click or the menu branch.")
+                        .clicked()
+                    {
+                        branch_all = !branch_all;
+                    }
+                });
+        });
+        if branch_all != self.branch_all {
+            self.actions.push(Action::ToggleBranchAll);
+        }
+        self.overlays.push(area.response.rect);
     }
 
     fn section(&mut self, ui: &mut egui::Ui, title: &str, add: Option<(&str, Action)>) {
@@ -577,7 +628,7 @@ impl Tangle {
 
     // ---- palette --------------------------------------------------------
 
-    fn palette_entries(&self, query: &str) -> Vec<Entry> {
+    fn palette_entries(&self, field: Field, query: &str) -> Vec<Entry> {
         let q = query.trim();
         let mut out: Vec<Entry> = Vec::new();
         let active_page = self.active_page();
@@ -642,6 +693,9 @@ impl Tangle {
         cmd("Zoom to 100%", "Ctrl+1", Action::ZoomActual);
         if let Some(id) = active_page {
             let frozen = self.node(id).is_some_and(|n| n.frozen);
+            if !frozen {
+                cmd("Go to an address", "Ctrl+L", Action::Address(Some(id)));
+            }
             if self.expanded == Some(id) {
                 cmd("Back to the board", "Ctrl+E", Action::Expand(Some(id)));
             } else {
@@ -668,7 +722,7 @@ impl Tangle {
             "",
             Action::ToggleBranchAll,
         );
-        cmd(if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" }, "Ctrl+B", Action::ToggleSidebar);
+        cmd(if self.spool_open { "Hide boards and cards" } else { "Show boards and cards" }, "Ctrl+B", Action::ToggleSpool);
         cmd(if self.show_minimap { "Hide minimap" } else { "Show minimap" }, "", Action::ToggleMinimap);
         cmd("Copy board as Markdown", "", Action::CopyMarkdown);
         cmd("Rename board", "", Action::RenameBoard(self.board));
@@ -694,31 +748,33 @@ impl Tangle {
             })
             .collect();
         scored.sort_by(|a, b| b.score.cmp(&a.score));
-        let looks_like_address = address(q).is_some();
+        // What to do with the words themselves: open them, search for them, or send this page there.
         let engine = ENGINES.iter().find(|e| e.0 == self.search).unwrap_or(&ENGINES[0]).1;
-        let web = Entry {
-            icon: EntryIcon::Web,
-            label: if looks_like_address { format!("Open {q}") } else { format!("Search {engine} for \u{201c}{q}\u{201d}") },
-            detail: "New page".into(),
-            action: Action::OpenUrl(q.to_string()),
-            score: 0,
-            group: 3,
-        };
-        // Letters-in-order matches are weak: below a real word match, the web comes first.
-        if looks_like_address || scored.first().is_none_or(|e| e.score < 100) {
-            scored.insert(0, web);
+        let (label, detail, action) = typed_entry(field, q, engine);
+        let typed = Entry { icon: EntryIcon::Web, label, detail, action, score: 0, group: 3 };
+        if typed_first(field, address(q).is_some(), scored.first().map(|e| e.score)) {
+            scored.insert(0, typed);
         } else {
-            scored.push(web);
+            scored.push(typed);
         }
         scored
     }
 
     pub(super) fn draw_palette(&mut self, ctx: &egui::Context) {
         let Some(palette) = &self.palette else { return };
-        let entries = self.palette_entries(&palette.query);
+        let field = palette.field;
+        let entries = self.palette_entries(field, &palette.query);
         let mut index = palette.index.min(entries.len().saturating_sub(1));
         let mut query = palette.query.clone();
         let mut focus = palette.focus;
+        let mut select_all = palette.select_all;
+        let hint = match field {
+            Field::Anything => "Search cards, boards and commands, or type an address",
+            Field::NewPage => "Open a new page: search or type an address",
+            Field::Address(_) => "Search or type an address for this page",
+        };
+        // It opens where the field rests, as wide as the window lets it.
+        let width = (self.canvas.width() - 32.0).clamp(240.0, 600.0);
         let mut run: Option<Action> = None;
         let mut close = false;
 
@@ -739,44 +795,73 @@ impl Tangle {
             run = Some(e.action.clone());
         }
 
-        let area = egui::Modal::default_area(Id::unique("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0));
+        let area = egui::Modal::default_area(Id::unique("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, 8.0));
         let modal = egui::Modal::new(Id::unique("palette"))
             .area(area)
             .backdrop_color(Color32::from_black_alpha(110))
             .frame(
                 egui::Frame::popup(&ctx.global_style())
-                    .inner_margin(egui::Margin::same(8))
-                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::same(12))
+                    .corner_radius(24.0)
+                    .stroke(Stroke::new(1.5, THREAD))
                     .fill(PANEL),
             )
             .show(ctx, |ui| {
-                ui.set_width(600.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut query)
-                        .hint_text("Search cards, boards and commands, or type an address")
-                        .font(FontId::proportional(16.0))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(10, 8)),
-                );
+                ui.set_width(width);
+                // The same line as the field at rest: the glass, then the words,
+                // which start where the names in the rows below start.
+                let resp = ui
+                    .horizontal(|ui| {
+                        ui.add_space(8.0);
+                        let (glass, _) = ui.allocate_exact_size(vec2(20.0, 40.0), Sense::hover());
+                        let c = glass.center() - vec2(1.0, 1.0);
+                        ui.painter().circle_stroke(c, 5.2, Stroke::new(1.6, DIM));
+                        ui.painter().line_segment([c + vec2(3.9, 3.9), c + vec2(7.4, 7.4)], Stroke::new(1.6, DIM));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut query)
+                                .hint_text(hint)
+                                .font(FontId::proportional(16.0))
+                                .frame(egui::Frame::NONE)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(4, 10)),
+                        )
+                    })
+                    .inner;
                 if focus {
                     focus = false;
                     resp.request_focus();
+                    // Opened on an address: all of it is selected, so typing replaces it.
+                    if std::mem::take(&mut select_all) {
+                        let mut state = egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(query.chars().count()));
+                        state.cursor.set_char_range(Some(all));
+                        state.store(ui.ctx(), resp.id);
+                    }
                 }
                 if resp.changed() {
                     index = 0;
                 }
-                ui.add(egui::Separator::default().spacing(6.0));
-                egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.add(egui::Separator::default().spacing(8.0));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     if entries.is_empty() {
-                        ui.label(RichText::new("Nothing matches").color(DIM));
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Nothing matches").color(DIM));
+                        });
                     }
                     let mut last_group = None;
                     for (i, e) in entries.iter().enumerate() {
                         if query.trim().is_empty() && last_group != Some(e.group) {
                             let title = ["ON THIS BOARD", "BOARDS", "COMMANDS", ""][e.group.min(3) as usize];
-                            ui.add_space(if last_group.is_some() { 6.0 } else { 0.0 });
-                            ui.label(RichText::new(title).size(10.5).color(DIM).strong());
+                            ui.add_space(if last_group.is_some() { 12.0 } else { 4.0 });
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(title).size(11.0).color(DIM).strong());
+                            });
+                            ui.add_space(2.0);
                             last_group = Some(e.group);
                         }
                         let selected = i == index;
@@ -801,12 +886,18 @@ impl Tangle {
             p.query = query;
             p.index = index;
             p.focus = focus;
+            p.select_all = select_all;
         }
         if let Some(a) = run {
             self.palette = None;
+            // "New page here" names a place for the page that opens next, and for nothing else.
+            if !matches!(a, Action::OpenUrl(_)) {
+                self.new_page_at = None;
+            }
             self.actions.push(a);
         } else if close {
             self.palette = None;
+            self.new_page_at = None;
         }
     }
 
@@ -876,10 +967,15 @@ impl Tangle {
                 ui.end_row();
             });
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Done").clicked() {
-                    done = true;
-                }
+            ui.horizontal(|ui| {
+                // The name, as in the logo, and which version this is.
+                brand(ui, 16.0);
+                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(DIM).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        done = true;
+                    }
+                });
             });
         });
         if modal.should_close() {
@@ -974,6 +1070,62 @@ impl Tangle {
     }
 }
 
+/// What the one field was opened for. It finds the same things either way:
+/// this decides what Enter does with the words themselves.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Field {
+    /// Ctrl+K: find a card, a board or a command. An address or a search opens as a new page.
+    Anything,
+    /// Ctrl+T, "+ Page", "New page here": a new page.
+    NewPage,
+    /// Ctrl+L, or a click on a card's address: this page goes somewhere else.
+    Address(u64),
+}
+
+/// What the field offers to do with the typed words themselves: (label, detail, action).
+fn typed_entry(field: Field, q: &str, engine: &str) -> (String, String, Action) {
+    let q = q.trim();
+    let is_address = address(q).is_some();
+    let search = format!("Search {engine} for \u{201c}{q}\u{201d}");
+    match field {
+        Field::Address(id) => {
+            (if is_address { format!("Go to {q}") } else { search }, "This page".into(), Action::Navigate(id, q.to_string()))
+        }
+        Field::Anything | Field::NewPage => {
+            (if is_address { format!("Open {q}") } else { search }, "New page".into(), Action::OpenUrl(q.to_string()))
+        }
+    }
+}
+
+/// Whether that offer comes before the cards, boards and commands that match.
+/// `best` is the score of the best of those.
+fn typed_first(field: Field, looks_like_address: bool, best: Option<i32>) -> bool {
+    // Letters-in-order matches are weak: below a real word match, the web comes first.
+    field != Field::Anything || looks_like_address || best.is_none_or(|score| score < 100)
+}
+
+/// The field at rest: in the middle of the window's top when there is room
+/// between what sits at its sides (`left` and `right` are where the free room
+/// starts and ends), squeezed between them when there is less, and gone when
+/// there is next to none.
+fn field_rect(canvas: Rect, left: f32, right: f32) -> Option<Rect> {
+    const WIDTH: f32 = 520.0;
+    const HEIGHT: f32 = 44.0;
+    let top = canvas.min.y + 14.0;
+    let middle = canvas.center().x;
+    let (x0, x1) = if middle - WIDTH / 2.0 >= left && middle + WIDTH / 2.0 <= right {
+        (middle - WIDTH / 2.0, middle + WIDTH / 2.0)
+    } else {
+        let room = right - left;
+        if room < 200.0 {
+            return None;
+        }
+        let half = room.min(WIDTH) / 2.0;
+        ((left + right) / 2.0 - half, (left + right) / 2.0 + half)
+    };
+    Some(Rect::from_min_max(pos2(x0, top), pos2(x1, top + HEIGHT)))
+}
+
 enum EntryIcon {
     Page(Option<egui::TextureId>),
     Note(Color32),
@@ -993,12 +1145,12 @@ struct Entry {
 }
 
 fn palette_row(ui: &mut egui::Ui, e: &Entry, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, 9.0, ROW);
+        p.rect_filled(rect, 12.0, ROW);
     } else if resp.hovered() {
-        p.rect_filled(rect, 9.0, HOVER);
+        p.rect_filled(rect, 12.0, HOVER);
     }
     let icon = Rect::from_center_size(pos2(rect.min.x + 20.0, rect.center().y), vec2(16.0, 16.0));
     let c = if selected { CHALK } else { DIM };
@@ -1067,6 +1219,28 @@ fn list_row(
     resp
 }
 
+/// A setting that is on or off: its name, and a switch at the right. On, the
+/// switch is Thread.
+fn switch_row(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 9.0, HOVER);
+    }
+    let text = p.layout_no_wrap(label.to_string(), FontId::proportional(13.5), if on { CHALK } else { SOFT });
+    p.galley(pos2(rect.min.x + 8.0, rect.center().y - text.size().y / 2.0), text, CHALK);
+    let track = Rect::from_center_size(pos2(rect.max.x - 8.0 - 17.0, rect.center().y), vec2(34.0, 20.0));
+    if on {
+        p.rect_filled(track, 10.0, THREAD);
+        p.circle_filled(pos2(track.max.x - 10.0, track.center().y), 6.5, NIGHT);
+    } else {
+        p.rect_filled(track, 10.0, DEEP);
+        p.rect_stroke(track, 10.0, Stroke::new(1.5, LOOSE), StrokeKind::Inside);
+        p.circle_filled(pos2(track.min.x + 10.0, track.center().y), 5.5, DIM);
+    }
+    resp
+}
+
 /// "Text size  -  100%  +" in a page's menu. Clicking keeps the menu open.
 fn text_size_row(ui: &mut egui::Ui, id: u64, pct: u16, out: &mut Vec<Action>) {
     ui.horizontal(|ui| {
@@ -1092,6 +1266,55 @@ fn brand(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.6), Sense::hover());
     super::draw::bobbin(ui.painter(), rect.center(), width, [0.18, 0.0]);
     ui.label(RichText::new("tangle").font(FontId::new(size, wordmark())).color(CHALK));
+}
+
+/// The frame of a piece that floats over the board.
+fn pill() -> egui::Frame {
+    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.5, EDGE)).corner_radius(22.0).shadow(float_shadow())
+}
+
+fn float_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(100) }
+}
+
+enum DockIcon {
+    Plus,
+    Tree,
+}
+
+/// A button in the dock: an icon and a word. `filled` ones are what the dock is for.
+fn dock_button(ui: &mut egui::Ui, label: &str, icon: DockIcon, filled: bool) -> egui::Response {
+    let font = FontId::proportional(13.5);
+    let width = ui.painter().layout_no_wrap(label.to_string(), font.clone(), CHALK).size().x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(13.0 + 13.0 + 7.0 + width + 14.0, 32.0), Sense::click());
+    let p = ui.painter();
+    let ink = if filled || resp.hovered() { CHALK } else { DIM };
+    if filled || resp.hovered() {
+        p.rect_filled(rect, 16.0, if resp.hovered() { EDGE } else { ROW });
+    }
+    let c = pos2(rect.min.x + 13.0 + 6.5, rect.center().y);
+    let s = Stroke::new(1.6, ink);
+    match icon {
+        DockIcon::Plus => {
+            p.line_segment([c - vec2(4.5, 0.0), c + vec2(4.5, 0.0)], s);
+            p.line_segment([c - vec2(0.0, 4.5), c + vec2(0.0, 4.5)], s);
+        }
+        // One card that leads to two.
+        DockIcon::Tree => {
+            let card = |at: Pos2| Rect::from_center_size(at, vec2(4.6, 4.6));
+            let (from, up, down) = (c - vec2(4.6, 0.0), c + vec2(4.6, -4.2), c + vec2(4.6, 4.2));
+            for at in [from, up, down] {
+                p.rect_stroke(card(at), 1.2, Stroke::new(1.4, ink), StrokeKind::Middle);
+            }
+            p.line_segment([from + vec2(2.3, 0.0), c], Stroke::new(1.2, ink));
+            p.line_segment([pos2(c.x, up.y), pos2(c.x, down.y)], Stroke::new(1.2, ink));
+            p.line_segment([pos2(c.x, up.y), up - vec2(2.3, 0.0)], Stroke::new(1.2, ink));
+            p.line_segment([pos2(c.x, down.y), down - vec2(2.3, 0.0)], Stroke::new(1.2, ink));
+        }
+    }
+    let text = p.layout_no_wrap(label.to_string(), font, ink);
+    p.galley(pos2(rect.min.x + 33.0, rect.center().y - text.size().y / 2.0), text, ink);
+    resp
 }
 
 /// A small square button with a painted icon.
@@ -1130,4 +1353,76 @@ fn fuzzy(query: &str, text: &str) -> Option<i32> {
         total += score.max(1);
     }
     Some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_k_opens_an_address_as_a_new_page() {
+        let (label, detail, action) = typed_entry(Field::Anything, "example.com", "DuckDuckGo");
+        assert_eq!((label.as_str(), detail.as_str()), ("Open example.com", "New page"));
+        assert_eq!(action, Action::OpenUrl("example.com".into()));
+    }
+
+    #[test]
+    fn words_that_are_no_address_are_a_search() {
+        let (label, detail, action) = typed_entry(Field::NewPage, "graph theory", "DuckDuckGo");
+        assert_eq!(label, "Search DuckDuckGo for \u{201c}graph theory\u{201d}");
+        assert_eq!(detail, "New page");
+        assert_eq!(action, Action::OpenUrl("graph theory".into()));
+    }
+
+    #[test]
+    fn from_a_card_address_the_words_send_that_page_somewhere() {
+        let (label, detail, action) = typed_entry(Field::Address(7), "example.com", "DuckDuckGo");
+        assert_eq!((label.as_str(), detail.as_str()), ("Go to example.com", "This page"));
+        assert_eq!(action, Action::Navigate(7, "example.com".into()));
+        let (label, _, action) = typed_entry(Field::Address(7), "seven bridges", "Kagi");
+        assert_eq!(label, "Search Kagi for \u{201c}seven bridges\u{201d}");
+        assert_eq!(action, Action::Navigate(7, "seven bridges".into()));
+    }
+
+    #[test]
+    fn ctrl_k_puts_a_card_that_matches_well_before_the_web() {
+        assert!(!typed_first(Field::Anything, false, Some(160)));
+        // A weak match, or none, and the web comes first.
+        assert!(typed_first(Field::Anything, false, Some(40)));
+        assert!(typed_first(Field::Anything, false, None));
+        // An address is an address, whatever else matches.
+        assert!(typed_first(Field::Anything, true, Some(160)));
+    }
+
+    #[test]
+    fn a_new_page_and_a_card_address_always_offer_the_words_first() {
+        for field in [Field::NewPage, Field::Address(3)] {
+            assert!(typed_first(field, false, Some(160)));
+            assert!(typed_first(field, false, None));
+        }
+    }
+
+    fn window(width: f32) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0))
+    }
+
+    #[test]
+    fn the_field_rests_in_the_middle_of_a_wide_window() {
+        let r = field_rect(window(1440.0), 300.0, 1320.0).expect("plenty of room");
+        assert_eq!(r.width(), 520.0);
+        assert_eq!(r.center().x, 720.0);
+        assert_eq!(r.min.y, 14.0);
+    }
+
+    #[test]
+    fn in_a_narrower_window_it_takes_the_room_between_its_neighbours() {
+        let r = field_rect(window(900.0), 300.0, 780.0).expect("still room");
+        assert!(r.min.x >= 300.0 && r.max.x <= 780.0, "{r:?}");
+        assert!(r.width() >= 200.0 && r.width() <= 520.0);
+    }
+
+    #[test]
+    fn with_next_to_no_room_it_steps_aside() {
+        assert!(field_rect(window(520.0), 300.0, 400.0).is_none());
+    }
 }

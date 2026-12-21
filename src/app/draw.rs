@@ -16,16 +16,21 @@ impl Tangle {
         } else {
             None
         };
-        for &(a, b) in &self.edges {
-            if let (Some(na), Some(nb)) = (self.node(a), self.node(b)) {
-                let state = if self.selected_edge == Some((a, b)) {
-                    2
-                } else if hover_edge == Some((a, b)) {
-                    1
-                } else {
-                    0
-                };
-                self.draw_edge(&painter, na, nb, state);
+        // The way back from the card in use is drawn last, over the threads you are not on.
+        let way = self.way();
+        let on_way = |a: u64, b: u64| way.windows(2).any(|w| w[0] == a && w[1] == b);
+        for pass in [false, true] {
+            for &(a, b) in self.edges.iter().filter(|(a, b)| on_way(*a, *b) == pass) {
+                if let (Some(na), Some(nb)) = (self.node(a), self.node(b)) {
+                    let state = if self.selected_edge == Some((a, b)) {
+                        2
+                    } else if hover_edge == Some((a, b)) {
+                        1
+                    } else {
+                        0
+                    };
+                    self.draw_edge(&painter, na, nb, state, pass);
+                }
             }
         }
         // Reading mode dims the board behind the page that is growing to fill the window.
@@ -107,16 +112,11 @@ impl Tangle {
         }
     }
 
-    /// `state`: 0 plain, 1 hovered, 2 selected.
-    fn draw_edge(&self, painter: &egui::Painter, a: &Node, b: &Node, state: u8) {
+    /// `state`: 0 plain, 1 hovered, 2 selected. `way_back`: on the way from the
+    /// first page to the card in use.
+    fn draw_edge(&self, painter: &egui::Painter, a: &Node, b: &Node, state: u8, way_back: bool) {
         let (pts, dir) = self.edge_curve(a, b);
-        let hot = self.is_selected(a.id) || self.is_selected(b.id) || self.focused == Some(a.id) || self.focused == Some(b.id);
-        let color = match state {
-            2 => THREAD_LIT,
-            1 => THREAD,
-            _ if hot => THREAD,
-            _ => LOOSE,
-        };
+        let color = thread_colour(state, way_back, (!a.is_page()).then(|| a.note_color()));
         let width = (2.2 * self.zoom).clamp(1.6, 3.0) + if state > 0 { 1.2 } else { 0.0 };
         if state == 2 {
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
@@ -461,6 +461,16 @@ impl Tangle {
         painter.rect_stroke(rect, PANEL_RADIUS, Stroke::new(1.5, EDGE), StrokeKind::Inside);
         let map = |p: Pos2| mc + (p - wc) * scale;
         let clip = painter.with_clip_rect(rect.shrink(2.0));
+        // The threads, with the way back in Thread, as on the board.
+        let way = self.way();
+        for &(a, b) in &self.edges {
+            if let (Some(na), Some(nb)) = (self.node(a), self.node(b)) {
+                let on_way = way.windows(2).any(|w| w[0] == a && w[1] == b);
+                let color = thread_colour(0, on_way, (!na.is_page()).then(|| na.note_color()));
+                let stroke = if on_way { Stroke::new(1.8, color) } else { Stroke::new(1.2, color.gamma_multiply(0.8)) };
+                clip.line_segment([map(na.rest().center()), map(nb.rest().center())], stroke);
+            }
+        }
         for n in &self.nodes {
             let r = Rect::from_min_max(map(n.full().min), map(n.full().max));
             let r = if r.width() < 2.0 || r.height() < 2.0 { r.expand(1.0) } else { r };
@@ -521,6 +531,18 @@ impl Tangle {
         painter.rect_filled(rect, 999.0, PANEL.gamma_multiply(0.92 * fade));
         painter.rect_stroke(rect, 999.0, Stroke::new(1.0, EDGE.gamma_multiply(fade)), StrokeKind::Inside);
         painter.galley(rect.min + vec2(14.0, 7.0), galley, DIM.gamma_multiply(fade));
+    }
+}
+
+/// The colour of a link. `state`: 0 plain, 1 under the pointer, 2 picked.
+/// `way_back`: it is on the way from the first page to the card in use.
+/// `yarn`: it starts at a note, and this is the note's colour.
+pub(super) fn thread_colour(state: u8, way_back: bool, yarn: Option<Color32>) -> Color32 {
+    match state {
+        2 => THREAD_LIT,
+        1 => THREAD,
+        _ if way_back => THREAD,
+        _ => yarn.unwrap_or(LOOSE),
     }
 }
 
@@ -594,5 +616,37 @@ pub(super) fn bobbin(painter: &egui::Painter, center: Pos2, width: f32, look: [f
     painter.add(egui::Shape::line(line, stroke));
     for (c, r) in mark.pupils(look) {
         painter.circle_filled(at(c), r * width, CHALK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_you_are_not_on_is_loose() {
+        assert_eq!(thread_colour(0, false, None), LOOSE);
+    }
+
+    #[test]
+    fn the_way_back_is_thread() {
+        assert_eq!(thread_colour(0, true, None), THREAD);
+    }
+
+    #[test]
+    fn a_note_ties_on_with_its_own_yarn() {
+        let sun = NOTE_COLORS[0].1;
+        assert_eq!(thread_colour(0, false, Some(sun)), sun);
+        // Unless it is on the way back: Thread is the thread you are on.
+        assert_eq!(thread_colour(0, true, Some(sun)), THREAD);
+    }
+
+    #[test]
+    fn a_link_pointed_at_or_picked_says_so_whatever_it_is() {
+        let sun = NOTE_COLORS[0].1;
+        for (way_back, yarn) in [(false, None), (true, None), (false, Some(sun))] {
+            assert_eq!(thread_colour(1, way_back, yarn), THREAD);
+            assert_eq!(thread_colour(2, way_back, yarn), THREAD_LIT);
+        }
     }
 }

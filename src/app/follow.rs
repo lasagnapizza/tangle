@@ -9,6 +9,23 @@ const READING_MARGIN: f32 = 14.0;
 /// Below this zoom a page is too small to read: going into it brings the camera closer.
 const READABLE: f32 = 0.4;
 
+/// The cards on the way back from a card to where its thread started: the
+/// first page first, the card itself last.
+pub(super) fn way_back(edges: &[(u64, u64)], id: u64) -> Vec<u64> {
+    let mut path = vec![id];
+    let mut at = id;
+    while let Some(&(parent, _)) = edges.iter().find(|(_, b)| *b == at) {
+        // Links tied in a loop: stop where the loop closes.
+        if path.contains(&parent) {
+            break;
+        }
+        path.push(parent);
+        at = parent;
+    }
+    path.reverse();
+    path
+}
+
 /// A card's size in reading mode, given the room in the window: all of it, or
 /// for a frozen page, as much as its picture fills without stretching.
 fn reading_size(n: &Node, room: Vec2) -> Vec2 {
@@ -204,6 +221,11 @@ impl Tangle {
 
     // ---- across cards ---------------------------------------------------
 
+    /// The way back from the card in use: every card from the first page to it.
+    pub(super) fn way(&self) -> Vec<u64> {
+        self.active().map(|id| way_back(&self.edges, id)).unwrap_or_default()
+    }
+
     /// The card a card was opened from.
     pub(super) fn parent_of(&self, id: u64) -> Option<u64> {
         self.edges.iter().find(|(_, b)| *b == id).map(|(a, _)| *a).filter(|a| self.node(*a).is_some())
@@ -270,6 +292,27 @@ impl Tangle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_opened_from_nothing_is_its_own_way_back() {
+        assert_eq!(way_back(&[], 5), vec![5]);
+        assert_eq!(way_back(&[(1, 2)], 1), vec![1]);
+    }
+
+    #[test]
+    fn the_way_back_runs_from_the_first_page_to_this_one() {
+        // 1 led to 2, and 2 to both 3 and 4.
+        let edges = [(1, 2), (2, 3), (2, 4)];
+        assert_eq!(way_back(&edges, 3), vec![1, 2, 3]);
+        assert_eq!(way_back(&edges, 4), vec![1, 2, 4]);
+        assert_eq!(way_back(&edges, 2), vec![1, 2]);
+    }
+
+    #[test]
+    fn links_tied_in_a_loop_do_not_go_round_for_ever() {
+        let edges = [(1, 2), (2, 3), (3, 1)];
+        assert_eq!(way_back(&edges, 3), vec![1, 2, 3]);
+    }
 
     #[test]
     fn a_live_page_fills_the_room() {

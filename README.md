@@ -191,9 +191,12 @@ and nothing loaded from elsewhere. To look at it:
 python3 -m http.server -d site 8000   # then open http://localhost:8000
 ```
 
-`render.yaml` hosts it on [Render](https://render.com) as a static site:
-Render serves `site/` as it is, with nothing to build, and puts out a new
-version when something under `site/` changes on `master`.
+It is live at <https://tangle-browser.onrender.com>. `render.yaml` hosts it
+on [Render](https://render.com) as a static site: Render serves `site/` as it
+is, with nothing to build, and puts out a new version when something under
+`site/` changes on `master`. The page names that address in its own header,
+for the picture a shared link shows, so a move to another address means
+changing it there too.
 
 ## Releases
 

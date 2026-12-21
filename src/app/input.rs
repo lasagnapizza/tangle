@@ -35,11 +35,24 @@ pub(super) fn window_edge(window: Rect, p: Pos2) -> Option<egui::ResizeDirection
     })
 }
 
+/// The handle of a window with no frame: the row its floating pieces sit in,
+/// under the top edge. A drag there moves the window.
+pub(super) fn handle_band(window: Rect) -> Rect {
+    let below = super::camera::stage_of(window, false).min.y;
+    Rect::from_min_max(window.min + vec2(5.0, 5.0), pos2(window.max.x - 5.0, below))
+}
+
 impl Tangle {
     /// The edge of the window under `p`, when the app resizes the window by its
     /// edges: it has no frame, and it does not fill the screen.
     pub(super) fn edge_at(&self, p: Pos2) -> Option<egui::ResizeDirection> {
         if self.frameless && resizes_itself() && !self.maximized { window_edge(self.canvas, p) } else { None }
+    }
+
+    /// Whether `p` is on the window's handle. A page that fills the window has
+    /// its own bar for one.
+    pub(super) fn on_handle(&self, p: Pos2) -> bool {
+        self.frameless && self.expanded.is_none() && handle_band(self.canvas).contains(p)
     }
 
     fn send_key(&self, host: &BrowserHost, ev: &Event) {
@@ -550,6 +563,21 @@ impl Tangle {
                         }
                         self.selected_edge = None;
                         let (t, p) = self.last_canvas_press;
+                        // The top of a window with no frame is its handle: a drag there
+                        // moves the window, and a double-click makes it fill the screen, or not.
+                        if self.on_handle(pos) {
+                            if now - t < 0.4 && p.distance(pos) < 8.0 {
+                                self.last_canvas_press = (-1.0, Pos2::ZERO);
+                                self.actions.push(Action::ToggleMaximize);
+                            } else {
+                                self.last_canvas_press = (now, pos);
+                                if debug() {
+                                    eprintln!("tangle: move the window");
+                                }
+                                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                            return;
+                        }
                         if now - t < 0.4 && p.distance(pos) < 8.0 {
                             self.last_canvas_press = (-1.0, Pos2::ZERO);
                             self.on_release = Some(Action::NewNote(Some(self.s2w(pos))));
@@ -638,6 +666,18 @@ mod tests {
         // The floating pieces sit 14 pixels in: clear of the edge.
         assert_eq!(window_edge(window(), pos2(640.0, 14.0)), None);
         assert_eq!(window_edge(window(), pos2(-3.0, 450.0)), None);
+    }
+
+    #[test]
+    fn the_handle_is_the_row_the_floating_pieces_sit_in() {
+        let band = handle_band(window());
+        // Between the pieces, which are 44 tall and 14 from the top.
+        assert!(band.contains(pos2(330.0, 36.0)));
+        assert!(band.contains(pos2(1000.0, 60.0)));
+        // It starts where the top edge stops resizing, and cards land right below it.
+        assert_eq!(window_edge(window(), band.min), None);
+        assert_eq!(band.max.y, super::super::camera::stage_of(window(), false).min.y);
+        assert!(!band.contains(pos2(640.0, 100.0)));
     }
 
     #[test]

@@ -90,6 +90,20 @@ impl Tangle {
         };
         // At the edge of a window with no frame, the pointer says which way it resizes.
         let edge = if self.drag == Drag::None { self.edge_at(self.pointer) } else { None };
+        // The handle shows itself when the pointer comes to it: a tray under the
+        // floating pieces. At rest there is only the board.
+        let on_handle = edge.is_none()
+            && self.drag == Drag::None
+            && hover.is_none()
+            && hover_edge.is_none()
+            && self.on_handle(self.pointer)
+            && !self.over_ui(self.pointer);
+        if on_handle {
+            let tray = Rect::from_min_max(self.canvas.min + vec2(8.0, 7.0), pos2(self.canvas.max.x - 8.0, self.canvas.min.y + 65.0));
+            painter.rect_filled(tray, 28.0, CHALK.gamma_multiply(0.05));
+            painter.rect_stroke(tray, 28.0, Stroke::new(1.0, LOOSE.gamma_multiply(0.55)), StrokeKind::Inside);
+        }
+        let cursor = if on_handle { Some(CursorIcon::Grab) } else { cursor };
         let cursor = match edge {
             Some(egui::ResizeDirection::North | egui::ResizeDirection::South) => Some(CursorIcon::ResizeVertical),
             Some(egui::ResizeDirection::East | egui::ResizeDirection::West) => Some(CursorIcon::ResizeHorizontal),

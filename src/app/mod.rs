@@ -835,7 +835,12 @@ impl eframe::App for Tangle {
             self.actions.push(Action::OpenFiles(dropped, self.s2w(at)));
         }
 
-        let title = format!("{} - Tangle Browser", self.board_name);
+        // The page in use shows its address where its title was, so the window carries the title.
+        let page = self.focused.and_then(|id| self.node(id)).filter(|n| n.is_page() && !n.title.is_empty());
+        let title = match page {
+            Some(n) => format!("{} - {} - Tangle Browser", n.title, self.board_name),
+            None => format!("{} - Tangle Browser", self.board_name),
+        };
         if title != self.title_sent {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title_sent = title;

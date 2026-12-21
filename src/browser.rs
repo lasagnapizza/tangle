@@ -241,6 +241,14 @@ type OsKeyEvent<'a> = Option<&'a mut sys::MSG>;
 #[cfg(target_os = "macos")]
 type OsKeyEvent<'a> = *mut u8;
 
+// So does the native cursor a page asks for. Only its kind is used here.
+#[cfg(target_os = "linux")]
+type OsCursor = ::std::os::raw::c_ulong;
+#[cfg(target_os = "windows")]
+type OsCursor = sys::HCURSOR;
+#[cfg(target_os = "macos")]
+type OsCursor = *mut u8;
+
 wrap_keyboard_handler! {
     pub struct PageKeys {
         h: PageHandler,
@@ -404,7 +412,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: ::std::os::raw::c_ulong,
+            _cursor: OsCursor,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {

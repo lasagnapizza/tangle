@@ -6,7 +6,7 @@ Version 1.0.
 | --- | --- |
 | Linux | Where Tangle is built and tested. |
 | Windows | Builds and starts on CI. Nobody has used it by hand yet. Not signed. |
-| macOS | Opened and used once, on an Apple Silicon Mac, and it worked. Signed, not notarized yet. |
+| macOS | Opened and used once, on an Apple Silicon Mac, and it worked. Signed and notarized. |
 
 There are no builds for Intel Macs, or for Windows or Linux on ARM.
 

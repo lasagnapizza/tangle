@@ -24,10 +24,8 @@ the pages.
 | Windows 10 or 11 | [Installer][windows] | Run it. |
 | macOS 13 or newer, Apple Silicon | [.dmg][macos] | Drag Tangle Browser to Applications. |
 
-Windows and macOS warn you the first time, because the Windows download is
-not signed and the Mac one is not notarized yet. On Windows, choose More info,
-then Run anyway. On a Mac, allow it under System Settings, Privacy & Security,
-Open Anyway.
+Windows warns you the first time, because the download is not signed. Choose
+More info, then Run anyway.
 
 You can also [build it from source](docs/development.md).
 

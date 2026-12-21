@@ -8,7 +8,7 @@ name: Release
 #                               for three days, to try out
 #
 # The Mac app is signed with a Developer ID and notarized by Apple when the
-# repository has the secrets for it (the README says which). With the
+# repository has the secrets for it (docs/releasing.md says which). With the
 # certificate alone it is signed and not notarized. With neither it gets an
 # ad hoc signature, which only the Mac that built it accepts.
 

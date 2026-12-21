@@ -1,41 +1,59 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="brand/lockup.svg">
-  <img src="brand/lockup-light.svg" alt="Tangle Browser" width="420">
-</picture>
-
-# Tangle Browser
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/lockup.svg">
+    <img src="brand/lockup-light.svg" alt="Tangle Browser" width="420">
+  </picture>
+</h1>
 
 The browser that knows how you got here.
+
+![A Tangle Browser window. Five Wikipedia pages sit on a dark canvas as cards, each joined by a thread to the page it was opened from. The selected card and its threads are red. There is a yellow note, an outline of the board in the sidebar and a minimap in the corner.](docs/screenshot.png)
+
+Five pages into graph theory. The red threads belong to the selected card.
 
 Every page is a card on a zoomable canvas. Ctrl-click a link and the page opens
 as a new card, tied to the one it came from, and the view follows you there. A
 browsing session turns into a map you can pan around, rearrange, write notes on
-and come back to, and any page can fill the window when you want to read it
-like in a normal browser.
-
-The command, the data folder and the settings are all still called `tangle`.
+and come back to. Any page can fill the window when you want to read it like
+in a normal browser.
 
 Rust, with no Electron and no JavaScript shell: egui draws the canvas and
 Chromium (CEF, through the [`cef`](https://github.com/tauri-apps/cef-rs) crate)
 renders each page off screen into a texture.
 
-## Install
+Tangle is at version 0.1. It is written and checked on Linux. The Windows and
+macOS builds have had much less use, and [Where it stands](#where-it-stands)
+says how much. The [landing page](https://tangle.lasagna.pizza) tells the same
+story as one night's rabbit hole.
 
-Each release has a download for Linux, Windows and macOS (see
-[Releases](#releases) for how they are made):
+## Install
 
 | System | Download | Then |
 | --- | --- | --- |
-| Linux, x86_64 | `tangle-browser-linux-x86_64.tar.xz` | Unpack it. `./tangle` runs it from there, and `./install.sh` adds it to the app menu. |
-| Windows, x64 | `tangle-browser-windows-x64-setup.exe` | Run it. It installs for you alone and asks for no administrator rights. The `.zip` beside it is the same app in a folder, with no installer. |
-| macOS 13 or newer, Apple Silicon | `tangle-browser-macos-arm64.dmg` | Open it and drag Tangle Browser to Applications. |
+| Linux, x86_64 | [`tangle-browser-linux-x86_64.tar.xz`][linux] | Unpack it. `./tangle` runs it from there, and `./install.sh` adds it to the app menu. It needs glibc 2.35 or newer, which Ubuntu 22.04 and later have. |
+| Windows 10 or 11, 64-bit | [`tangle-browser-windows-x64-setup.exe`][windows] | Run it. It installs for you alone and asks for no administrator rights. The [`.zip`][windows-zip] is the same app in a folder, with no installer. |
+| macOS 13 or newer, Apple Silicon | [`tangle-browser-macos-arm64.dmg`][macos] | Open it and drag Tangle Browser to Applications. |
+
+Checksums and older versions are on the [releases page][releases].
 
 The Windows downloads are not signed, so Windows warns about an unknown
-publisher the first time.
+publisher the first time: choose More info, then Run anyway. The Mac app is
+signed, but Apple has not notarized it yet, so macOS refuses to open it until
+you allow it under System Settings, Privacy & Security, Open Anyway.
 
-### From source
+The command, the data folder and the environment variables are all called
+`tangle` (or `TANGLE_*`).
 
-CEF's prebuilt binaries are needed once (about 1.6 GB unpacked):
+[linux]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.tar.xz
+[windows]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-windows-x64-setup.exe
+[windows-zip]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-windows-x64.zip
+[macos]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-macos-arm64.dmg
+[releases]: https://github.com/lasagnapizza/tangle/releases
+
+### Build it from source
+
+You need Rust 1.95 or newer and CEF's prebuilt binaries, which are fetched
+once (about 1.6 GB unpacked):
 
 ```sh
 cargo install export-cef-dir
@@ -45,23 +63,21 @@ export-cef-dir --force ~/.local/share/cef
 Then, on Linux:
 
 ```sh
+git clone https://github.com/lasagnapizza/tangle
+cd tangle
+./run.sh                  # debug build, run from the source tree
+./run.sh --release        # optimized build
 ./install.sh              # build and install for your user
 ./install.sh --uninstall  # remove it (your boards stay)
 ```
 
 `install.sh` builds a release binary and copies it, with the CEF runtime, into
 `~/.local/lib/tangle`. It links `~/.local/bin/tangle` and adds an app-menu
-entry and an icon, both named Tangle Browser. CEF's library ships with debug info. The installer strips
-it, so the install is about 400 MB instead of 1.6 GB. Run it again to update.
-`PREFIX=/somewhere ./install.sh` installs under another prefix. The app-menu
-entry also offers Tangle Browser under "Open with" for web pages and links.
-
-To run from the source tree instead:
-
-```sh
-./run.sh            # debug build
-./run.sh --release  # optimized build
-```
+entry and an icon, both named Tangle Browser. The entry also offers Tangle
+Browser under "Open with" for web pages and links. CEF's library ships with
+debug info, which the build strips, so the install is about 400 MB instead of
+1.6 GB. Run it again to update. `PREFIX=/somewhere ./install.sh` installs
+under another prefix.
 
 On Windows and macOS, the packaging scripts build the app from source the
 same way the releases do: `packaging/windows.sh` (in Git Bash) and
@@ -70,52 +86,97 @@ same way the releases do: `packaging/windows.sh` (in Git Bash) and
 ## Use
 
 Boards are separate canvases, listed in the sidebar with an outline of the
-current board's cards. Cards are either pages or notes. Ctrl+K finds any card
-on any board, any board, or a command.
+current board's cards. Cards are either pages or notes. The first start opens
+a welcome board with the basics on three notes.
 
 Tangle runs once per profile. Starting it again (from the menu, or as
 `tangle <address or file>`) brings the open window forward and opens what was
 given there.
 
+On macOS, Cmd takes the place of Ctrl. The hints inside the app still say
+Ctrl.
+
+### Pages
+
 | Do | How |
 | --- | --- |
 | Open a page | Ctrl+T or "+ Page", type an address or a search, Enter. Right-click empty canvas for "New page here". |
-| Use a page | Click it. Esc (when the page does not use Esc itself) or a click on empty canvas leaves it. A page too small to read comes closer on the first click instead. |
+| Use a page | Click it, or select its card and press Enter. Esc (when the page does not use Esc itself) or a click on empty canvas leaves it. A page too small to read comes closer on the first click instead. |
+| Go to another address | Ctrl+L, type, Enter. |
+| Go back and forward | Alt+Left and Alt+Right, the mouse's back and forward buttons, or the arrows in the card's header. At the start of a page's own history, Back goes to the card it came from; at the end, Forward goes to the card opened from it last. |
+| Reload | The button in the card's header, or Ctrl+K, "Reload page". |
+| Read a page in the whole window | Double-click its title, press Ctrl+E, or use the corners button in its header. The page lays itself out at the window's size; links you follow stay in this mode, like switching tabs. Esc, Ctrl+E or a click on the margin goes back to the board. Ctrl+= and Ctrl+- change the text size there. |
+| Find in the page | Ctrl+F. Enter and Shift+Enter step through matches. |
+| Change a site's text size | Right-click a page, "Text size", or Ctrl+K, "Larger text" and "Smaller text". |
+| See where a link goes | Point at it. Its address shows at the bottom of the card. |
+| Freeze a page | The snowflake in its header, or right-click it, "Freeze page". It becomes a picture of what it shows: it never reloads, scrolls or follows a click, so a tree you built stays as it is, across restarts too. Drag it from anywhere to move it; double-click it to see it big. The snowflake again, or "Unfreeze page", loads it where it was. |
+| Take a page elsewhere | Right-click it, "Copy page address" or "Open in default browser". |
+| Open files | Drop them on the canvas, or pass them to `tangle`. |
+| Close a page | The × in its header, or Ctrl+W. Closing the page you are in takes you to the card it came from. |
+
+### Links
+
+| Do | How |
+| --- | --- |
 | Follow a link to a new card | Ctrl-click it, or right-click it and pick "Open link as a new card". The camera flies to the new card and it takes the keyboard. |
 | Open a link beside, for later | Middle-click it. The camera moves only as far as needed to show the new card, or a toast offers to go there. |
-| Read a page in the whole window | Double-click its title, press Ctrl+E, or use the corners button in its header. The page lays itself out at the window's size; links you follow stay in this mode, like switching tabs. Esc, Ctrl+E or a click on the margin goes back to the board. Ctrl+= and Ctrl+- change the text size there. |
-| Branch every link | Toolbar toggle "Branch every link" |
-| Freeze a page | The snowflake in its header, or right-click it, "Freeze page". It becomes a picture of what it shows: it never reloads, scrolls or follows a click, so a tree you built stays as it is, across restarts too. Drag it from anywhere to move it; double-click it to see it big. The snowflake again, or "Unfreeze page", loads it where it was. |
-| Navigate the active page | Ctrl+L, type, Enter. Back and forward: Alt+Left/Right, mouse back/forward buttons, or the arrows in its header. At the start of a page's own history, Back goes to the card it came from; at the end, Forward goes to the card opened from it last. |
-| Find in the page | Ctrl+F. Enter and Shift+Enter step through matches. |
-| Change a site's text size | Right-click a page: "Text size", or Ctrl+K "Larger text" / "Smaller text" |
-| See where a link goes | Point at it: its address shows at the bottom of the card |
-| Open files | Drop them on the canvas, or pass them to `tangle` |
-| Write a note | Double-click empty canvas, press N, or "+ Note". `# ` makes a heading and `- ` a bullet. Click outside to finish. Right-click a note for one of six colours. |
-| Edit a note | Double-click it, or select it and press Enter |
+| Branch every link | The "Branch every link" toggle in the toolbar. |
+| Link two cards by hand | Drag from the dot on a card's right edge onto another card. |
+| Remove a link | Click it and press Delete, or right-click it, "Remove link". |
+
+### Notes
+
+| Do | How |
+| --- | --- |
+| Write a note | Double-click empty canvas, press N, or "+ Note". `# ` makes a heading and `- ` a bullet. Click outside to finish. |
+| Edit a note | Double-click it, or select it and press Enter. |
+| Colour a note | Right-click it for one of six colours. |
+
+### Arranging cards
+
+| Do | How |
+| --- | --- |
 | Select | Click a card. Shift-click adds to the selection. Shift-drag on empty canvas draws a box. Ctrl+A selects all. |
 | Move | Drag a card's header (a note can be dragged anywhere). The whole selection moves together. |
-| Resize | Drag the grip at a card's bottom-right corner (not on a frozen page) |
-| Link two cards by hand | Drag from the dot on a card's right edge onto another card |
-| Delete | Delete or Backspace removes the selected cards or link. Pages also close with the × in their header or Ctrl+W; closing the page you are in takes you to the card it came from. |
+| Resize | Drag the grip at a card's bottom-right corner (not on a frozen page). |
+| Delete | Delete or Backspace removes the selected cards or link. |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Closed pages come back with their last frame. |
-| Tidy up | Right-click empty canvas, "Arrange as tree" |
-| Pan | Drag empty canvas, middle-drag, or scroll anywhere but the active page |
-| Zoom | Ctrl+scroll or pinch, Ctrl+= and Ctrl+-, Ctrl+1 for 100% |
-| See the whole board | Ctrl+0, or click the zoom level in the toolbar |
-| Jump around | Click or drag in the minimap (bottom right), or click a card in the sidebar |
-| Step through cards | Tab and Shift+Tab, in outline order |
+| Tidy up | Right-click empty canvas, "Arrange as tree". |
+
+### Getting around
+
+| Do | How |
+| --- | --- |
+| Pan | Drag empty canvas, middle-drag, or scroll anywhere but the active page. Shift+scroll goes sideways. |
+| Zoom | Ctrl+scroll or pinch, Ctrl+= and Ctrl+-, Ctrl+1 for 100%. |
+| See the whole board | Ctrl+0, or click the zoom level in the toolbar. |
+| Jump around | Click or drag in the minimap (bottom right), or click a card in the sidebar. |
+| Step through cards | Tab and Shift+Tab, in outline order. |
+| Find anything | Ctrl+K finds any card on any board, any board, or a command. An address or a search typed there opens as a new page. |
+
+### Boards and the rest
+
+| Do | How |
+| --- | --- |
 | Boards | "+" next to BOARDS creates one. Double-click a board to rename it. Right-click for Rename and Delete. |
-| Sidebar | Ctrl+B (Ctrl+Shift+B while a page has the keyboard) |
-| Copy the board as Markdown | Ctrl+K, "Copy board as Markdown": an outline of pages as links, with the notes |
-| Downloads | Saved to your Downloads folder, with a toast to show the file. A new card whose link turns out to be a file leaves the board, and the download carries on. A saved card whose address leads to a file now stays frozen as its picture, and nothing is downloaded. |
-| Settings | Ctrl+, or the gear in the toolbar: search engine, pages kept awake, minimap, text sizes |
-| See the welcome board again | Ctrl+K, "Show the welcome board" |
-| Quit | Ctrl+Q |
+| Sidebar | Ctrl+B (Ctrl+Shift+B while a page has the keyboard). |
+| Copy the board as Markdown | Ctrl+K, "Copy board as Markdown": an outline of pages as links, with the notes. |
+| Downloads | Saved to your Downloads folder, with a toast to show the file. A new card whose link turns out to be a file leaves the board, and the download carries on. A saved card whose address leads to a file stays frozen as its picture, and nothing is downloaded. |
+| Settings | Ctrl+, or the gear in the toolbar: search engine (DuckDuckGo to start with), pages kept awake, minimap, text sizes. |
+| See the welcome board again | Ctrl+K, "Show the welcome board". |
+| Quit | Ctrl+Q. |
 
-## Data
+## Your data
 
-Everything lives in `~/.local/share/tangle` (`TANGLE_HOME` overrides):
+Everything lives in one folder, and Settings shows where it is:
+
+| System | Folder |
+| --- | --- |
+| Linux | `~/.local/share/tangle` |
+| macOS | `~/Library/Application Support/tangle` |
+| Windows | `%APPDATA%\tangle` |
+
+`TANGLE_HOME` overrides it. Inside:
 
 - `boards/<id>.json`: one file per board (cards, links, view)
 - `state.json`: the open board, sidebar, minimap and settings
@@ -129,7 +190,7 @@ first start, and is kept as `canvas.json.migrated`.
 ## How it works
 
 - Every page is its own CEF browser with off-screen rendering. Chromium paints
-  into a buffer; tangle uploads it as an egui texture and draws it at the
+  into a buffer; Tangle uploads it as an egui texture and draws it at the
   page's place on the canvas, so zoom and pan only scale a texture.
 - Pages render at a resolution that follows the zoom (the device scale
   factor is updated once zooming settles), so text stays sharp up close and
@@ -151,8 +212,74 @@ first start, and is kept as `canvas.json.migrated`.
   empty canvas, and only page input goes to Chromium.
 - Undo keeps snapshots of the board (up to 200), taken before each change.
 
-Code:
+## Where it stands
 
+Tangle is written and checked on Linux (Arch), with scripted mouse and
+keyboard input on a virtual screen. Each run of the release workflow also runs
+the tests on Linux, Windows and macOS, then starts each packaged app to see it
+draw a frame and run a page's script. [docs/status.md](docs/status.md) is the
+full record of what was tried.
+
+By system:
+
+- Windows: nobody has used the app there by hand. A file path typed in the
+  address bar is not recognised as a file. The downloads are not signed.
+- macOS: the build signed with a Developer ID has been opened and used once
+  by hand, on an Apple Silicon Mac, and worked. Menus, shortcuts, typing,
+  scrolling, file drops and downloads still count as untested. Notarizing has
+  not succeeded yet. Letters the bundled fonts lack (anything beyond Latin, in
+  titles and notes) have no font to fall back on: the app looks for a system
+  font on Linux and Windows only.
+- Intel Macs, Windows on ARM and Linux on ARM: no builds.
+
+Everywhere:
+
+- Text input methods (IME, dead keys) are not wired up; plain typing is.
+- Stock CEF has no Widevine, so DRM video (Netflix, Spotify) will not play.
+- Sleeping pages reload from their URL and lose form state. Scroll position is
+  kept for the page itself, not for scrolling boxes inside it. Unfreezing a
+  page is the same: it loads again from its address.
+- A frozen page is kept as one picture of its window, not the whole page.
+- Pages get a middle-click as a Ctrl-click, so a page's own middle-click
+  handling (closing tabs in a web app, X11 selection paste) does not happen.
+- Touchpad scrolling has no glide after the fingers lift.
+
+## Working on Tangle
+
+```sh
+export CEF_PATH=~/.local/share/cef   # where export-cef-dir put the runtime
+cargo test
+cargo clippy --all-targets
+```
+
+CI runs both on every push to `master` and on pull requests. The macOS and
+Windows code can be type-checked from Linux, with no linking: the `cef`
+crate's `dox` feature skips its build script, so nothing of Chromium is
+downloaded or built for the other system.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-pc-windows-msvc
+cargo clippy --all-targets --features cef/dox --target aarch64-apple-darwin
+cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
+```
+
+`TANGLE_DEBUG=1` logs input, actions, page requests and console messages to
+stderr. Loose ends are welcome in the
+[issues](https://github.com/lasagnapizza/tangle/issues).
+
+What is where:
+
+| Path | What it holds |
+| --- | --- |
+| `src/` | The app (the list below) |
+| `packaging/`, `.github/workflows/` | The scripts and workflows that build the downloads. [docs/releasing.md](docs/releasing.md) covers a release and signing the Mac app. |
+| `brand/`, `BRAND.md` | The logo files and the guide: the name, the mark, Bobbin the mascot, colours, type and voice. `brand/make.py` draws the files again. |
+| `assets/fonts` | Fredoka and Nunito, which ship inside the app, each under the SIL Open Font License beside it |
+| `site/`, `render.yaml` | The landing page and its hosting |
+
+The code:
+
+- `src/main.rs`: start-up, and handing a second launch to the running app
 - `src/browser.rs`: CEF handlers and page state
 - `src/store.rs`: saving
 - `src/keys.rs`: key codes
@@ -172,187 +299,23 @@ Code:
   - `chrome.rs`: toolbar, sidebar, menus, palette, find bar, toasts
   - `layout.rs`: outline, tree layout, minimap
   - `pages.rs`: syncing with CEF and the live-page budget
+  - `freeze.rs`: frozen pages
   - `camera.rs`: pan, zoom and flights (long trips pull back mid-way, after van Wijk and Nuij)
   - `follow.rs`: reading mode, following links, back across cards
 
-## Brand
-
-`BRAND.md` is the guide: the name, the mark, Bobbin the mascot, colours, type
-and voice. `brand/` has the logo files and `brand/make.py` draws them again.
-Fredoka and Nunito ship inside the app, from `assets/fonts`, each under the SIL
-Open Font License beside it.
-
-## Landing page
-
-`site/` is the landing page: one static page with its own fonts, no build step
-and nothing loaded from elsewhere. To look at it:
+The landing page in `site/` is one static page with its own fonts, no build
+step and nothing loaded from elsewhere. To look at it:
 
 ```sh
 python3 -m http.server -d site 8000   # then open http://localhost:8000
 ```
 
-It is live at <https://tangle-browser.onrender.com>. `render.yaml` hosts it
-on [Render](https://render.com) as a static site: Render serves `site/` as it
+It is live at <https://tangle.lasagna.pizza>. `render.yaml` hosts it on
+[Render](https://render.com) as a static site: Render serves `site/` as it
 is, with nothing to build, and puts out a new version when something under
 `site/` changes on `master`. The page names that address in its own header,
 for the picture a shared link shows, so a move to another address means
-changing it there too.
-
-## Releases
-
-`.github/workflows/release.yml` builds the downloads on GitHub's machines,
-one job per system. Each job runs the tests, runs that system's packaging
-script, and starts the packaged app once to see it draw a frame and run a
-page's script (`packaging/smoke.sh`).
-
-| System | Script | What it makes |
-| --- | --- | --- |
-| Linux | `packaging/linux.sh` | A folder with the app, the CEF runtime and `install.sh`, as a `.tar.xz` |
-| Windows | `packaging/windows.sh` | The same kind of folder as a `.zip`, and an installer made with Inno Setup |
-| macOS | `packaging/macos.sh` | `Tangle Browser.app`, with Chromium's five helper apps inside, in a `.dmg` |
-
-To release, set `version` in `Cargo.toml`, commit, and push a tag with the
-same number:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The workflow then opens a draft release with the downloads and a `SHA256SUMS`
-file. Nothing is public until someone reads the draft and publishes it. To
-build the downloads without releasing, run the workflow by hand (Actions,
-Release, Run workflow): the files stay with that run for three days.
-
-`.github/workflows/ci.yml` is separate and cheap: the tests and the linter on
-Linux, on every push to `master` and on pull requests.
-
-### Signing the Mac app
-
-A Mac only opens a downloaded app without complaint if it is signed with a
-Developer ID certificate and Apple has notarized it, which means Apple has
-checked that build and issued a ticket for it. The workflow does both when
-the repository has these secrets (Settings, Secrets and variables, Actions):
-
-| Secret | What it is |
-| --- | --- |
-| `MACOS_CERTIFICATE_P12` | The "Developer ID Application" certificate with its private key, exported from Keychain Access as a `.p12` file, then base64-encoded |
-| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting it |
-
-and one way of signing in to Apple's notary service:
-
-| Secret | What it is |
-| --- | --- |
-| `APPLE_API_KEY_P8` | An App Store Connect API key: the text of the `.p8` file |
-| `APPLE_API_KEY_ID` | That key's ID |
-| `APPLE_API_ISSUER_ID` | The issuer ID shown above the list of keys. Leave it out for an individual key. |
-
-or
-
-| Secret | What it is |
-| --- | --- |
-| `APPLE_ID` | The Apple ID's email address |
-| `APPLE_APP_PASSWORD` | An app-specific password made for it at account.apple.com |
-| `APPLE_TEAM_ID` | The ten-character team ID |
-
-With the GitHub CLI:
-
-```sh
-base64 -i DeveloperID.p12 | gh secret set MACOS_CERTIFICATE_P12
-gh secret set MACOS_CERTIFICATE_PASSWORD
-gh secret set APPLE_API_KEY_P8 < AuthKey_XXXXXXXXXX.p8
-gh secret set APPLE_API_KEY_ID
-gh secret set APPLE_API_ISSUER_ID
-```
-
-With the certificate and no way to sign in to Apple, the workflow signs the
-app and does not notarize it. That is enough to try it on a Mac you own: the
-first time, macOS refuses to open it until you allow it under System Settings,
-Privacy & Security, Open Anyway. It is not something to hand to other people.
-
-Without the certificate the workflow still builds the Mac app and signs it ad
-hoc, which is enough to test the build and nothing else: other Macs refuse
-it. `packaging/macos.sh` reads the same settings from the environment
-(`SIGN_IDENTITY`, `NOTARIZE=1` and the Apple ones), to sign on a Mac by hand.
-
-## Status
-
-Checked on Linux (Arch) on an Xvfb virtual screen, with scripted mouse and
-keyboard input:
-
-- the welcome board, boards (create, rename, switch, delete), the sidebar
-  outline, favicons
-- notes (create, type, headings and bullets, recolor), box select, moving
-  several cards, deleting cards and links, undo from the toast and Ctrl+Z
-- the Ctrl+K palette, Arrange as tree, the minimap
-- branching, find in page, back and forward, downloads, copy and paste
-- migrating an old `canvas.json`
-- `install.sh` into a scratch prefix, the installed release binary, and quitting
-  it with Ctrl+Q
-- a second launch with an address, a relative file path or nothing; scroll
-  kept across sleep, board switches and restarts; search across boards; the
-  link address; text size; files dropped from another X11 app; Tab stepping;
-  Settings and the search engine
-- the camera following a Ctrl-click, middle-click opening beside (with the Go
-  toast), Back and Forward across cards, reading mode from the title bar, the
-  header button and Ctrl+E, the window area changing in reading mode, Esc
-  leaving reading mode and the page (and staying with a page that uses Esc),
-  closing the page you read, text size keys in reading mode, a first click on
-  a page too small to read, and quitting in reading mode
-- page scrolling against the system Chromium on the same screen: a wheel
-  notch scrolls 120 px, eased by Chromium the same way
-- the brand: the welcome board, the palette, Settings, an empty board, a note
-  being written, a toast, the note and board menus, the delete dialog, a
-  frozen page, and the icon from 256 down to 16 pixels
-
-An earlier build also ran on a Wayland desktop with Vulkan.
-
-Checked on GitHub's machines by the Release workflow, each time it runs:
-
-- the tests, on Linux (Ubuntu 22.04), Windows (Server 2025) and macOS 15 on
-  Apple Silicon
-- each system's download gets built, and the packaged app starts, draws its
-  first frame and runs the script of a local test page. A screenshot of that
-  is kept with the run.
-- the Linux binary asks for no newer glibc than 2.35
-
-Not done or not checked:
-
-- Windows: nobody has used the app there by hand. All that is known is what
-  the workflow checks and what its screenshot shows: the window, the welcome
-  board and a loaded page. A file path typed in the address bar is not
-  recognised as a file.
-- macOS: the build signed with a Developer ID has been opened and used once
-  by hand, on an Apple Silicon Mac, and worked. There is no list of what was
-  tried, so menus, shortcuts, typing, scrolling, file drops and downloads
-  still count as untested. The shortcut hints still say Ctrl.
-- Notarizing the Mac download has not succeeded yet: the workflow signs it,
-  and Apple refused the sign-in that was set up. Until that works, a Mac
-  refuses the download until its owner allows it.
-- Intel Macs, Windows on ARM and Linux on ARM: no builds.
-- The Windows downloads are not signed.
-- On macOS, letters the bundled fonts lack (anything beyond Latin, in titles
-  and notes) have no font to fall back on: the app looks for a system font on
-  Linux and Windows only.
-- Text input methods (IME, dead keys) are not wired up; plain typing is.
-- `<select>` dropdowns are drawn from Chromium's popup layer, but have not been tested.
-- DOM `event.code` is empty because no native key codes are sent; `key` and
-  `keyCode` are set.
-- Stock CEF has no Widevine, so DRM video (Netflix, Spotify) will not play.
-- Sleeping pages reload from their URL and lose form state. Scroll position is
-  kept for the page itself, not for scrolling boxes inside it. Unfreezing a
-  page is the same: it loads again from its address.
-- A frozen page is kept as one picture of its window, not the whole page. A
-  page frozen while asleep keeps its picture if it is sharp; if not, the page
-  loads again first, so the picture shows it as it is now.
-- A second launch from a terminal prints some Chromium noise before it exits.
-- Touchpad scrolling is passed on as exact pixels but was only checked with
-  synthetic events, not a real touchpad. There is no glide after the fingers
-  lift.
-- Pages get a middle-click as a Ctrl-click, so a page's own middle-click
-  handling (closing tabs in a web app, X11 selection paste) does not happen.
-
-`TANGLE_DEBUG=1` logs input, actions, page requests and console messages to stderr.
+changing it there and in `render.yaml`.
 
 ## Licence
 

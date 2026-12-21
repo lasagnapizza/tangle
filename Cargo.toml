@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Tangle Browser: every page is a card on a canvas, tied to the page it came from"
+default-run = "tangle"
 
 [dependencies]
 cef = { version = "=158.1.0", default-features = false }

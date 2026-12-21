@@ -324,6 +324,9 @@ enum Drag {
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
     Quit,
+    /// The window's own buttons, for a window with no frame to carry them.
+    Minimize,
+    ToggleMaximize,
     Fit,
     ZoomIn,
     ZoomOut,
@@ -529,6 +532,8 @@ pub struct Tangle {
     spool_open: bool,
     /// The window has no frame, so the app moves and resizes it.
     frameless: bool,
+    /// The window fills the screen.
+    maximized: bool,
     show_minimap: bool,
     title_sent: String,
     dirty: bool,
@@ -604,6 +609,7 @@ impl Tangle {
             confirm_delete: None,
             spool_open: false,
             frameless: frameless(),
+            maximized: false,
             show_minimap: state.minimap,
             title_sent: String::new(),
             dirty: false,
@@ -829,6 +835,7 @@ impl eframe::App for Tangle {
         self.now = now;
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         self.ppp = ctx.pixels_per_point();
+        self.maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
         self.sync_pages(&ctx, now);
 

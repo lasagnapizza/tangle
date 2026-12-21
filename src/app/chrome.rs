@@ -155,6 +155,41 @@ impl Tangle {
                         if gear.on_hover_text("Settings  (Ctrl+,)").clicked() {
                             out.push(Action::Settings);
                         }
+                        // A window with no frame carries its own buttons.
+                        if self.frameless {
+                            let (line, _) = ui.allocate_exact_size(vec2(9.0, 26.0), Sense::hover());
+                            ui.painter().line_segment([line.center_top() + vec2(0.0, 4.0), line.center_bottom() - vec2(0.0, 4.0)], Stroke::new(1.5, EDGE));
+                            let minimize = icon_button(ui, false, |p, r, c| {
+                                let y = r.center().y + 4.5;
+                                p.line_segment([pos2(r.center().x - 5.0, y), pos2(r.center().x + 5.0, y)], Stroke::new(1.6, c));
+                            });
+                            if minimize.on_hover_text("Minimize").clicked() {
+                                out.push(Action::Minimize);
+                            }
+                            let maximized = self.maximized;
+                            let maximize = icon_button(ui, false, |p, r, c| {
+                                let square = Rect::from_center_size(r.center(), vec2(11.0, 11.0));
+                                if maximized {
+                                    // Two windows, one behind the other: back to the size it had.
+                                    p.rect_stroke(square.translate(vec2(2.0, -2.0)).shrink(1.0), 2.0, Stroke::new(1.4, c), StrokeKind::Inside);
+                                    p.rect_filled(square.translate(vec2(-1.0, 1.0)).shrink(1.0), 2.0, PANEL);
+                                    p.rect_stroke(square.translate(vec2(-1.0, 1.0)).shrink(1.0), 2.0, Stroke::new(1.4, c), StrokeKind::Inside);
+                                } else {
+                                    p.rect_stroke(square, 1.5, Stroke::new(1.5, c), StrokeKind::Inside);
+                                }
+                            });
+                            if maximize.on_hover_text(if maximized { "Back to its size" } else { "Fill the screen" }).clicked() {
+                                out.push(Action::ToggleMaximize);
+                            }
+                            let close = icon_button(ui, false, |p, r, c| {
+                                let (m, d) = (r.center(), 4.6);
+                                p.line_segment([m + vec2(-d, -d), m + vec2(d, d)], Stroke::new(1.6, c));
+                                p.line_segment([m + vec2(d, -d), m + vec2(-d, d)], Stroke::new(1.6, c));
+                            });
+                            if close.on_hover_text("Close Tangle  (Ctrl+Q)").clicked() {
+                                out.push(Action::Quit);
+                            }
+                        }
                     });
                 });
             });

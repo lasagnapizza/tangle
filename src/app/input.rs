@@ -37,9 +37,9 @@ pub(super) fn window_edge(window: Rect, p: Pos2) -> Option<egui::ResizeDirection
 
 impl Tangle {
     /// The edge of the window under `p`, when the app resizes the window by its
-    /// edges: it has no frame.
+    /// edges: it has no frame, and it does not fill the screen.
     pub(super) fn edge_at(&self, p: Pos2) -> Option<egui::ResizeDirection> {
-        if self.frameless && resizes_itself() { window_edge(self.canvas, p) } else { None }
+        if self.frameless && resizes_itself() && !self.maximized { window_edge(self.canvas, p) } else { None }
     }
 
     fn send_key(&self, host: &BrowserHost, ev: &Event) {

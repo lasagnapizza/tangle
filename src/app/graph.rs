@@ -828,6 +828,8 @@ impl Tangle {
                 Action::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                Action::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                Action::ToggleMaximize => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized)),
                 Action::Fit => self.fit_all(),
                 // In reading mode the page is already at 100%: these change its text size, as in a browser.
                 Action::ZoomIn | Action::ZoomOut | Action::ZoomActual if self.expanded.is_some() => {

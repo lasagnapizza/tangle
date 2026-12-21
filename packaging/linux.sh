@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Linux download.
 #
-#   packaging/linux.sh            dist/tangle-browser-linux-<arch>.tar.xz
-#   packaging/linux.sh --folder   stop at the folder the archive is made from
+#   packaging/linux.sh            dist/tangle-browser-linux-<arch>.AppImage
+#                                 and dist/tangle-browser-linux-<arch>.tar.xz
+#   packaging/linux.sh --folder   stop at the folder both are made from
 #
 # The folder holds the app, Chromium's runtime (CEF) and an install.sh. The
 # app runs from where the folder is (./tangle), and ./install.sh adds it to
-# the app menu.
+# the app menu. The AppImage is the same folder as one file that runs where
+# it is (packaging/linux/appimage.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -64,3 +66,5 @@ echo "Built $out ($(du -sh "$out" | cut -f1))."
 echo "Packing $name.tar.xz..."
 tar -C dist --owner=0 --group=0 -cf - "$name" | xz -T0 -6 > "dist/$name.tar.xz"
 echo "Packed dist/$name.tar.xz ($(du -h "dist/$name.tar.xz" | cut -f1))."
+
+packaging/linux/appimage.sh "$out" "dist/$name.AppImage"

@@ -31,6 +31,24 @@ fn main() -> ExitCode {
         };
     }
 
+    // On macOS Chromium is a framework inside the app bundle, loaded by hand.
+    #[cfg(target_os = "macos")]
+    let _chromium = {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let framework = exe.parent().unwrap_or(&exe).join("../Frameworks").join(sys::FRAMEWORK_PATH);
+        if !framework.exists() {
+            eprintln!("tangle: no Chromium at {}", framework.display());
+            eprintln!("tangle: on macOS it runs from its app bundle, which packaging/macos.sh builds");
+            return ExitCode::FAILURE;
+        }
+        let loader = library_loader::LibraryLoader::new(&exe, false);
+        if !loader.load() {
+            eprintln!("tangle: could not load {}", framework.display());
+            return ExitCode::FAILURE;
+        }
+        loader
+    };
+
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 
     let args = Args::new();

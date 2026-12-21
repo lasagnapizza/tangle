@@ -311,15 +311,17 @@ Checked on GitHub's machines by the Release workflow, each time it runs:
 
 Not done or not checked:
 
-- macOS and Windows: nobody has used the app there by hand. All that is known
-  is what the workflow checks and what its screenshots show: the window, the
-  welcome board and a loaded page. Menus, shortcuts, typing, scrolling, file
-  drops and downloads are untested. On macOS the shortcut hints still say
-  Ctrl. On Windows a file path typed in the address bar is not recognised as
-  a file.
-- The Mac download has only been built with an ad hoc signature. Signing with
-  a Developer ID and notarizing are written (see Releases) and have not run
-  yet, because the repository has no certificate.
+- Windows: nobody has used the app there by hand. All that is known is what
+  the workflow checks and what its screenshot shows: the window, the welcome
+  board and a loaded page. A file path typed in the address bar is not
+  recognised as a file.
+- macOS: the build signed with a Developer ID has been opened and used once
+  by hand, on an Apple Silicon Mac, and worked. There is no list of what was
+  tried, so menus, shortcuts, typing, scrolling, file drops and downloads
+  still count as untested. The shortcut hints still say Ctrl.
+- Notarizing the Mac download has not succeeded yet: the workflow signs it,
+  and Apple refused the sign-in that was set up. Until that works, a Mac
+  refuses the download until its owner allows it.
 - Intel Macs, Windows on ARM and Linux on ARM: no builds.
 - The Windows downloads are not signed.
 - On macOS, letters the bundled fonts lack (anything beyond Latin, in titles

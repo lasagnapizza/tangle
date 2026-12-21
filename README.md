@@ -7,10 +7,10 @@
 
 The browser that knows how you got here.
 
-![A Tangle Browser window. Five Wikipedia pages sit on a dark canvas as cards, each joined by a thread to the page it was opened from. The selected card and its threads are red.](docs/screenshot.png)
+![A Tangle Browser window. Five Wikipedia pages sit on a dark canvas as cards, each joined by a thread to the page it was opened from. The page in use shows its address, and the thread back to the first page is red.](docs/screenshot.png)
 
-Every page is a card on a canvas. Ctrl-click a link and it opens as a new
-card, tied to the page it came from. Your browsing turns into a map you can
+Every page is a card on a canvas. Click a link and it opens as a new card,
+tied to the page it came from. Your browsing turns into a map you can
 rearrange, write notes on and come back to.
 
 Written in Rust, with no Electron: egui draws the canvas and Chromium renders
@@ -39,7 +39,7 @@ You can also [build it from source](docs/development.md).
 
 | Do this | To |
 | --- | --- |
-| Ctrl-click a link | Open it as a new card and go there |
+| Click a link | Open it as a new card and go there |
 | Middle-click a link | Open it beside, for later |
 | Double-click a page's title | Read it in the whole window. Esc goes back. |
 | Alt+Left | Go back, all the way to the card you came from |

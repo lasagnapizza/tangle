@@ -103,7 +103,7 @@ as CSS variables.
 | --- | --- | --- |
 | Deep | `#0F1123` | Wells and inputs |
 | Night | `#15172B` | The canvas and the page |
-| Panel | `#1D2040` | Toolbar, sidebar, menus |
+| Panel | `#1D2040` | What floats over the board: pills, menus, dialogs |
 | Card | `#23274A` | Card headers |
 | Edge | `#343968` | Borders |
 | Dot | `#2B2F58` | The dotted grid |
@@ -115,7 +115,7 @@ as CSS variables.
 | Faint | `#50558C` | A button that does nothing right now |
 | Loose | `#6F74A8` | A thread you are not on. An outline that has to be found. |
 | **Thread** | `#FF5A4A` | The brand. Main buttons, the thread you are on, focus. |
-| Thread, lit | `#FF9A8E` | A link that is picked, a card pointed at from the sidebar |
+| Thread, lit | `#FF9A8E` | A link that is picked, a card pointed at from the outline |
 | Sun | `#FFC94A` | Yarn |
 | Mint | `#4FD8B0` | Yarn |
 | Sky | `#62B8FF` | Yarn |
@@ -205,19 +205,21 @@ names used here: `NIGHT`, `PANEL`, `CARD`, `EDGE`, `CHALK`, `DIM`, `LOOSE`,
 
 - **Notes** are a solid yarn colour with Night ink. The six are Sun, Mint, Sky,
   Pink, Lilac and Fog, in the order boards have always saved them.
-- **Threads**: a link is Loose until one of its cards is picked or in use, then
-  it is Thread. A link that is itself picked is Thread, lit.
+- **Threads**: the way back from the card in use, every link from the first
+  page to it, is Thread. A note's tie is the note's yarn colour. Every other
+  link is Loose. A link that is itself picked is Thread, lit.
 - **Fonts**: Fredoka and Nunito ship in the binary, one file each. A weight is
   a setting on the same file. Nunito 600 is the text, Nunito 800 the small
   titles, Fredoka 600 the headings from 16 pixels up and Fredoka 700 the name.
 - **Icon**: `src/icon.rs` draws the icon cut of the curve on a Thread card, in
   code. The curve is in `src/mark.rs`.
-- **Name**: the window and the app-menu entry say Tangle Browser. The sidebar
-  shows the mark beside `tangle`.
+- **Name**: the window and the app-menu entry say Tangle Browser. Top left, the
+  mark sits beside the board's name. Settings shows it beside `tangle`.
 - **Bobbin** sits on an empty board ("Nothing here yet. Pull a thread.") and
   nowhere a page is being read.
-- **Shape**: cards have 13 pixel corners, floating panels 14 to 20, toasts are
-  pills, and what a toast offers is its one Thread button.
+- **Shape**: cards have 13 pixel corners, floating panels 14 to 24. The pieces
+  that float over the board are pills, and so are toasts. What a toast offers
+  is its one Thread button.
 
 Closing a page removes its links today, so the app says "Closed" and offers
 Undo. It does not say the thread stays.

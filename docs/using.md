@@ -9,10 +9,10 @@ place of Ctrl.
 | --- | --- |
 | Open a page | Ctrl+T, type an address or a search, Enter |
 | Use a page | Click it. Esc, or a click on the canvas, leaves it. |
-| Go to another address | Ctrl+L |
+| Go to another address | Click the address on the card, or Ctrl+L |
 | Go back and forward | Alt+Left and Alt+Right, or the arrows in the card's header. Back at the start of a page's history goes to the card it came from. |
 | Reload | The button in the card's header |
-| Read in the whole window | Double-click the title, or Ctrl+E. Esc goes back. |
+| Read in the whole window | Ctrl+E, or double-click the card's title. Esc, or the mark at the top left, goes back. |
 | Find in the page | Ctrl+F |
 | Change the text size | Right-click the page, "Text size" |
 | Freeze a page | The snowflake in its header. A frozen page is a picture: it never reloads or scrolls. The snowflake again brings it back. |
@@ -23,9 +23,9 @@ place of Ctrl.
 
 | To | Do this |
 | --- | --- |
-| Open a link as a new card | Ctrl-click it |
+| Open a link as a new card | Click it |
 | Open it beside, for later | Middle-click it |
-| Open every link as a new card | "Branch every link" in the toolbar |
+| Follow links in the same card | Click the board's name, top left, and turn off "Links open as new cards". Ctrl-click still opens a new card. |
 | Link two cards by hand | Drag from the dot on a card's right edge to another card |
 | Remove a link | Click it, then Delete |
 
@@ -46,7 +46,7 @@ place of Ctrl.
 | Resize | Drag the bottom-right corner |
 | Delete | Delete or Backspace |
 | Undo, redo | Ctrl+Z, Ctrl+Shift+Z |
-| Tidy up | Right-click the canvas, "Arrange as tree" |
+| Tidy up | Arrange, bottom left |
 
 ## Getting around
 
@@ -55,7 +55,7 @@ place of Ctrl.
 | Pan | Drag the canvas, or scroll |
 | Zoom | Ctrl+scroll, or pinch. Ctrl+1 is 100%. |
 | See the whole board | Ctrl+0 |
-| Jump | Click the minimap, or a card in the sidebar |
+| Jump | Click the minimap, or a card in the list under the board's name |
 | Step through cards | Tab and Shift+Tab |
 | Find anything | Ctrl+K finds cards, boards and commands |
 
@@ -63,8 +63,8 @@ place of Ctrl.
 
 | To | Do this |
 | --- | --- |
-| Make a board | "+" next to BOARDS. Double-click a board to rename it, right-click to delete it. |
-| Show or hide the sidebar | Ctrl+B (Ctrl+Shift+B while you are in a page) |
+| Make a board | Click the board's name, top left, then "+" next to BOARDS. Double-click a board to rename it, right-click to delete it. |
+| See your boards and this board's cards | Click the board's name, or Ctrl+B (Ctrl+Shift+B while you are in a page) |
 | Copy the board as Markdown | Ctrl+K, "Copy board as Markdown" |
 | Change settings | Ctrl+, |
 | Quit | Ctrl+Q |

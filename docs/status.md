@@ -20,7 +20,7 @@ There are no builds for Intel Macs, or for Windows or Linux on ARM.
 - A page never sees a middle-click. Tangle turns it into a Ctrl-click.
 - Touchpad scrolling has no glide.
 - `<select>` dropdowns are untested, and DOM `event.code` is empty.
-- Windows: a file path typed in the address bar is not opened as a file.
+- Windows: a file path typed as an address is not opened as a file.
 - macOS: letters beyond Latin have no font in titles and notes, and the
   shortcut hints say Ctrl where they mean Cmd.
 

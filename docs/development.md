@@ -46,7 +46,7 @@ cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 - Pages render at the resolution the zoom needs, so text stays sharp up close.
 - Six pages stay live at a time (Settings, or `TANGLE_MAX_LIVE`). The rest
   keep their last frame and reload when you come back.
-- Ctrl-click, middle-click and `target=_blank` reach the app through
+- A click on a link, a middle-click and `target=_blank` reach the app through
   Chromium's own callbacks and become new cards.
 - One hit test decides whether a click is for the canvas or for a page.
 
@@ -57,7 +57,7 @@ cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 | `src/main.rs` | Start-up |
 | `src/browser.rs` | CEF handlers and page state |
 | `src/store.rs` | Saving |
-| `src/app/` | The app. `graph.rs` has cards and links, `input.rs` pointer and keys, `draw.rs` the canvas, `chrome.rs` the toolbar and menus, `pages.rs` the live pages, `camera.rs` pan and zoom. |
+| `src/app/` | The app. `graph.rs` has cards and links, `input.rs` pointer and keys, `draw.rs` the canvas, `chrome.rs` what floats over the board (the field, the dock, menus), `pages.rs` the live pages, `camera.rs` pan and zoom. |
 | `packaging/` | The scripts that build the downloads |
 | `brand/`, `BRAND.md` | The logo files and the brand guide |
 | `site/` | The landing page |

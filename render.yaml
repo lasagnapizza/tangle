@@ -6,6 +6,9 @@ services:
     runtime: static
     name: tangle-browser
     branch: master
+    # Where people find it. Render also keeps its own onrender.com address.
+    domains:
+      - tangle.lasagna.pizza
     # The page is plain files, so there is nothing to build. Render asks for
     # a command all the same.
     buildCommand: echo "Nothing to build"

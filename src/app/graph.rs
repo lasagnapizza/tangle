@@ -551,7 +551,7 @@ impl Tangle {
             next_id: self.next_id,
             nodes: self.nodes.iter().map(|n| n.saved()).collect(),
             edges: self.edges.clone(),
-            branch_all: self.branch_all,
+            open_here: !self.branch_all,
             updated: store::now_secs(),
         }
     }
@@ -586,7 +586,7 @@ impl Tangle {
         self.zoom = data.zoom.clamp(0.1, 2.5);
         self.next_id = data.next_id.max(1);
         self.edges = data.edges.clone();
-        self.branch_all = data.branch_all;
+        self.branch_all = !data.open_here;
         for s in &data.nodes {
             let mut node = Node::from_saved(s);
             if node.is_page()
@@ -878,8 +878,8 @@ impl Tangle {
                             s.branch_all = self.branch_all;
                         }
                     }
-                    let state = if self.branch_all { "on" } else { "off" };
-                    self.toast(format!("Branch every link is {state}"), None);
+                    let what = if self.branch_all { "Links open as new cards on this board" } else { "Links open in the same card on this board" };
+                    self.toast(what, None);
                 }
                 Action::Tidy => self.tidy(),
                 Action::Undo => self.undo(),
@@ -1020,7 +1020,7 @@ pub(super) fn empty_board(name: &str) -> SavedBoard {
         next_id: 1,
         nodes: Vec::new(),
         edges: Vec::new(),
-        branch_all: false,
+        open_here: false,
         updated: store::now_secs(),
     }
 }
@@ -1051,7 +1051,7 @@ pub(super) fn write_welcome_board(id: u64) {
                 [0.0, 0.0],
                 330.0,
                 0,
-                "# Welcome to Tangle Browser\n\nEvery page is a card on this canvas. Ctrl-click a link and it opens as a new card, tied to the page it came from, and the view follows you there. Middle-click opens it beside, for later.\n\nYour trail stays on the board, so you can pick up the thread later.",
+                "# Welcome to Tangle Browser\n\nEvery page is a card on this canvas. Click a link and it opens as a new card, tied to the page it came from, and the view follows you there. Middle-click opens it beside, for later.\n\nYour trail stays on the board, so you can pick up the thread later.",
             ),
             SavedNode {
                 id: 2,
@@ -1081,7 +1081,7 @@ pub(super) fn write_welcome_board(id: u64) {
             ),
         ],
         edges: vec![(1, 2)],
-        branch_all: false,
+        open_here: false,
         updated: store::now_secs(),
     };
     store::save_board(id, &board);

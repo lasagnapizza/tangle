@@ -196,8 +196,8 @@ impl Tangle {
                     });
                     ui.add_space(4.0);
                     ui.separator();
-                    if switch_row(ui, "Branch every link", branch_all)
-                        .on_hover_text("On this board, every link you click opens as a new linked card.\nOff: only Ctrl-click, middle-click or the menu branch.")
+                    if switch_row(ui, "Links open as new cards", branch_all)
+                        .on_hover_text("On this board, every link you click opens as a new card, tied to the page it was on.\nOff: a click follows the link in the same card, and Ctrl-click, middle-click or the menu open a new one.")
                         .clicked()
                     {
                         branch_all = !branch_all;
@@ -718,7 +718,7 @@ impl Tangle {
             }
         }
         cmd(
-            if self.branch_all { "Turn off: Branch every link" } else { "Turn on: Branch every link" },
+            if self.branch_all { "Open links in the same card" } else { "Open links as new cards" },
             "",
             Action::ToggleBranchAll,
         );

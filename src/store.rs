@@ -29,8 +29,12 @@ pub struct SavedBoard {
     pub next_id: u64,
     pub nodes: Vec<SavedNode>,
     pub edges: Vec<(u64, u64)>,
+    /// A plain click on a link follows it in the same card. Without it, which is
+    /// how a board starts, every link opens as a new card tied to its page.
+    /// (Boards used to say `branch_all`, off unless asked for. That is no
+    /// longer read: a board saved under the old default takes the new one.)
     #[serde(default)]
-    pub branch_all: bool,
+    pub open_here: bool,
     /// Seconds since the epoch, for ordering boards.
     #[serde(default)]
     pub updated: u64,
@@ -333,6 +337,31 @@ mod tests {
             scroll: [0.0, 0.0],
             frozen,
         }
+    }
+
+    fn board(more: &str) -> SavedBoard {
+        let text = format!(r#"{{"name":"B","pan":[0,0],"zoom":1,"next_id":1,"nodes":[],"edges":[]{more}}}"#);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_board_opens_links_as_new_cards_unless_told_otherwise() {
+        assert!(!board("").open_here);
+    }
+
+    #[test]
+    fn a_board_saved_under_the_old_default_takes_the_new_one() {
+        // Every board said "branch_all": false until links opened as new cards by default.
+        assert!(!board(r#","branch_all":false"#).open_here);
+        assert!(!board(r#","branch_all":true"#).open_here);
+    }
+
+    #[test]
+    fn a_board_told_to_follow_links_in_place_stays_that_way() {
+        let mut b = board("");
+        b.open_here = true;
+        let text = serde_json::to_string(&b).unwrap();
+        assert!(serde_json::from_str::<SavedBoard>(&text).unwrap().open_here);
     }
 
     #[test]

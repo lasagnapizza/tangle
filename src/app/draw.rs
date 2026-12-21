@@ -603,8 +603,10 @@ impl Tangle {
         }
         let text = if self.editing.is_some() {
             "Esc or click outside the note to finish.   # starts a heading, - a list."
+        } else if page_focused && self.branch_all {
+            "A link opens as a new card, middle-click opens it beside.   Ctrl+E fills the window.   Esc leaves the page."
         } else if page_focused {
-            "Ctrl-click a link to follow it, middle-click to open it beside.   Ctrl+E fills the window.   Esc leaves the page."
+            "Ctrl-click a link to open it as a new card, middle-click to open it beside.   Ctrl+E fills the window.   Esc leaves the page."
         } else if self.selected.len() > 1 {
             "Drag a header to move them together.   Delete removes them."
         } else {

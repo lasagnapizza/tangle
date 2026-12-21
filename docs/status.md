@@ -1,6 +1,6 @@
 # Status
 
-Version 0.1.
+Version 1.0.
 
 | System | Where it stands |
 | --- | --- |

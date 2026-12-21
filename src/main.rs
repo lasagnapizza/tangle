@@ -1,3 +1,6 @@
+// A release build on Windows is a desktop app: no console window behind it.
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod browser;
 mod icon;

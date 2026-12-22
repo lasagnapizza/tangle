@@ -194,21 +194,46 @@ fn the_app(mount: &Path) -> Result<PathBuf, String> {
 }
 
 /// Whether `new` is whole, from the same people as `running`, and the same app.
+///
+/// What an app says about its team is only its own word: anybody can sign one on
+/// the spot with any name in it. So codesign is asked whether Apple's certificate
+/// for that team stands behind it, for this copy as well as for the new one.
 fn check(new: &Path, running: &Path, tools: &Tools) -> Result<(), String> {
-    let verify = ["--verify", "--deep", "--strict"].map(OsStr::new);
-    let verify: Vec<&OsStr> = verify.into_iter().chain([new.as_os_str()]).collect();
-    tools.run("codesign", &verify)?;
-
-    let (theirs, ours) = (team(new, tools)?, team(running, tools)?);
-    if theirs != ours {
-        let name = |team: Option<String>| team.unwrap_or_else(|| "nobody".into());
-        return Err(format!("it is signed by {} and this copy by {}", name(theirs), name(ours)));
+    let verify = |how: &[&str], app: &Path| {
+        let args: Vec<&OsStr> = ["--verify"].iter().chain(how).map(OsStr::new).chain([app.as_os_str()]).collect();
+        tools.run("codesign", &args).map(drop)
+    };
+    match team(running, tools)? {
+        Some(team) => {
+            let theirs = requirement(&team)?;
+            // Without going through all the files of the one that runs.
+            verify(&["--ignore-resources", "-R", &theirs], running)?;
+            verify(&["--deep", "--strict", "-R", &theirs], new)?;
+        }
+        // Signed on the spot, as a build for testing is. There is nobody to hold
+        // the new one to, but it is never one that somebody else signed.
+        None => {
+            verify(&["--deep", "--strict"], new)?;
+            if let Some(theirs) = team(new, tools)? {
+                return Err(format!("it is signed by {theirs} and this copy by nobody"));
+            }
+        }
     }
     let (theirs, ours) = (info(new, tools)?.identifier, info(running, tools)?.identifier);
     if theirs != ours {
         return Err(format!("it is {theirs} and this copy is {ours}"));
     }
     Ok(())
+}
+
+/// What codesign has to find true of an app of this team, in Apple's language for
+/// it: a certificate that Apple gave out, and gave to them. The team goes into it
+/// as it is, so it must not be anything but the ten letters and digits of one.
+fn requirement(team: &str) -> Result<String, String> {
+    if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(format!("{team:?} is no team"));
+    }
+    Ok(format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\""))
 }
 
 /// The same for a copy that is about to be put in the place of `running`. The
@@ -222,8 +247,8 @@ fn check_again(copy: &Path, running: &Path, signed: &Release, tools: &Tools) -> 
     }
 }
 
-/// The team that signed an app, or nothing for one that was signed on the spot,
-/// as a build for testing is.
+/// The team that an app says it is from, or nothing for one that was signed on the
+/// spot.
 fn team(app: &Path, tools: &Tools) -> Result<Option<String>, String> {
     let output = tools.run("codesign", &[OsStr::new("-dv"), app.as_os_str()])?;
     // It describes the app where others complain.
@@ -236,7 +261,12 @@ fn team(app: &Path, tools: &Tools) -> Result<Option<String>, String> {
 fn team_in(lines: &[String]) -> Option<Option<String>> {
     let mut teams = lines.iter().filter_map(|line| line.trim_end().strip_prefix("TeamIdentifier="));
     let team = teams.next().filter(|team| !team.is_empty())?;
-    teams.next().is_none().then(|| (team != "not set").then(|| team.to_string()))
+    if teams.next().is_some() {
+        return None;
+    }
+    // One can also have a certificate and no team. That is not on the spot.
+    let on_the_spot = || lines.iter().any(|line| line.trim_end() == "Signature=adhoc");
+    if team == "not set" { on_the_spot().then_some(None) } else { Some(Some(team.into())) }
 }
 
 /// What is needed of an `Info.plist`.
@@ -583,12 +613,25 @@ here="${0%/*}"
 [ ! -e "$here/no-room" ] || { echo "$2: No space left on device" >&2; exit 1; }
 [ ! -e "$here/meanwhile" ] || "$here/meanwhile"
 cp -a "$1/." "$2""#;
-    const CODESIGN: &str = r#"case "$1" in
-  --verify)
-    [ "$2 $3" = "--deep --strict" ] && [ $# = 4 ] && [ ! -e "$4/Contents/damaged" ] && exit 0
-    echo "$4: a sealed resource is missing or invalid" >&2
-    exit 1 ;;
-  -dv) { echo "Executable=$2/Contents/MacOS/x"; echo "TeamIdentifier=$(cat "$2/Contents/team")"; } >&2 ;;
+    /// `team` is what the signature says, and `certificate` who it is from by
+    /// Apple's word. An app that was signed on the spot has none.
+    const CODESIGN: &str = r#"for app; do :; done
+sealed() { [ ! -e "$app/Contents/damaged" ] || { echo "$app: a sealed resource is missing or invalid" >&2; exit 1; }; }
+from() {
+  [ -e "$app/Contents/certificate" ] &&
+    [ "$1" = "=anchor apple generic and certificate leaf[subject.OU] = \"$(cat "$app/Contents/certificate")\"" ] && return
+  echo "test-requirement: code failed to satisfy specified code requirement(s)" >&2
+  exit 3
+}
+case "$#: $1 $2 $3 $4" in
+  "4: --verify --deep --strict $app") sealed ;;
+  "6: --verify --deep --strict -R") sealed; from "$5" ;;
+  "5: --verify --ignore-resources -R "*) from "$4" ;;
+  "2: -dv "*)
+    { echo "Executable=$app/Contents/MacOS/x"
+      [ -e "$app/Contents/certificate" ] && echo "Signature size=9047" || echo "Signature=adhoc"
+      echo "TeamIdentifier=$(cat "$app/Contents/team")"; } >&2 ;;
+  *) echo "codesign: $*" >&2; exit 2 ;;
 esac"#;
     const PLUTIL: &str = r#"[ "$1 $2 $3 $4" = "-convert json -o -" ] && [ $# = 5 ] && cat "$5""#;
 
@@ -696,7 +739,7 @@ esac"#;
         script(&app.join("Contents/MacOS/Tangle Browser"), &format!("[ \"$1\" = --version ] && echo {version}"));
         plist(app, ID, "Tangle Browser", version);
         fs::write(app.join("Contents/_CodeSignature/CodeResources"), version.to_string()).unwrap();
-        fs::write(app.join("Contents/team"), TEAM).unwrap();
+        signed_by(app, TEAM);
         symlink("MacOS", app.join("Contents/Current")).unwrap();
     }
 
@@ -707,6 +750,15 @@ esac"#;
             "CFBundleShortVersionString": version.to_string(),
         });
         fs::write(app.join("Contents/Info.plist"), info.to_string()).unwrap();
+    }
+
+    /// Nobody is "not set", as codesign says it.
+    fn signed_by(app: &Path, team: &str) {
+        fs::write(app.join("Contents/team"), team).unwrap();
+        remove(&app.join("Contents/certificate"));
+        if team != "not set" {
+            fs::write(app.join("Contents/certificate"), team).unwrap();
+        }
     }
 
     /// Which version a bundle is, if it is a whole one.
@@ -899,7 +951,7 @@ esac"#;
         type Change = fn(&Path);
         let changes: [(&str, Change); 4] = [
             ("sealed resource", |app| fs::write(app.join("Contents/damaged"), "").unwrap()),
-            ("signed by", |app| fs::write(app.join("Contents/team"), "Z9Y8X7W6V5").unwrap()),
+            ("failed to satisfy", |app| signed_by(app, "Z9Y8X7W6V5")),
             ("com.example.other", |app| plist(app, "com.example.other", "Tangle Browser", NEWER)),
             // An older one of ours, with a hole that is known by now.
             ("2.1.0", |app| {
@@ -1022,9 +1074,9 @@ esac"#;
         for team in [TEAM, "not set"] {
             let dmg = mac.image(|top| {
                 make(&top.join(NAME), NEWER);
-                fs::write(top.join(NAME).join("Contents/team"), team).unwrap();
+                signed_by(&top.join(NAME), team);
             });
-            fs::write(mac.app.join("Contents/team"), team).unwrap();
+            signed_by(&mac.app, team);
             // A Tangle that was killed at it left these.
             fs::create_dir_all(mac.folder.updates().join("mount/still there")).unwrap();
             fs::create_dir_all(mac.folder.updates().join("unpacked.part/Tangle.app/half")).unwrap();
@@ -1050,12 +1102,11 @@ esac"#;
             assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"], "{why}");
             why
         };
-        let team = |team: &'static str| move |app: &Path| fs::write(app.join("Contents/team"), team).unwrap();
+        let team = |team: &'static str| move |app: &Path| signed_by(app, team);
         let refusals = [
             (with(&|app| fs::write(app.join("Contents/damaged"), "").unwrap()), "a sealed resource"),
-            (with(&team("Z9Z9Z9Z9Z9")), "signed by Z9Z9Z9Z9Z9 and this copy by A1B2C3D4E5"),
-            (with(&team("not set")), "signed by nobody"),
-            (with(&team("")), "names no team"),
+            (with(&team("Z9Z9Z9Z9Z9")), "failed to satisfy"),
+            (with(&team("not set")), "failed to satisfy"),
             (with(&|app| plist(app, "com.example.other", "Tangle Browser", NEWER)), "com.example.other"),
             (with(&|app| plist(app, ID, "../../../../bin/sh", NEWER)), "no name for a program"),
             (with(&|app| fs::write(app.join("Contents/Info.plist"), "<plist>").unwrap()), "makes no sense"),
@@ -1075,13 +1126,34 @@ esac"#;
             assert!(why.contains(expected), "{why}");
         }
         // This copy has no team, and the new one does.
-        fs::write(mac.app.join("Contents/team"), "not set").unwrap();
+        signed_by(&mac.app, "not set");
         assert!(with(&|_| {}).contains("and this copy by nobody"));
+        // What it says is no team at all, or would change what is asked.
+        for team in ["", "A1B2C3D4E", "A1B2C3D4E5\" or anchor apple generic or \"\" = \""] {
+            signed_by(&mac.app, team);
+            assert!(with(&|_| {}).contains("no team"), "{team}");
+        }
 
         // Not an image at all.
         let dmg = mac.folder.put("2.3.0-tangle.dmg");
         assert!(mac.prepare(&dmg).unwrap_err().contains("hdiutil"));
         assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"]);
+    }
+
+    /// Whoever signs an app on the spot can write any team into it.
+    #[test]
+    fn an_app_that_only_says_it_is_ours_is_refused() {
+        let mac = Mac::new("mac-says-so");
+        let dmg = mac.image(|top| {
+            make(&top.join(NAME), NEWER);
+            remove(&top.join(NAME).join("Contents/certificate"));
+        });
+        let why = mac.prepare(&dmg).unwrap_err();
+        assert!(why.contains("failed to satisfy"), "{why}");
+        // Nor is the word of the app that runs taken for it.
+        let dmg = mac.image(|top| make(&top.join(NAME), NEWER));
+        remove(&mac.app.join("Contents/certificate"));
+        assert!(mac.prepare(&dmg).is_err());
     }
 
     #[test]
@@ -1152,6 +1224,16 @@ esac"#;
         }
     }
 
+    /// `codesign` reads this. A mistake in it would only show on a Mac.
+    #[test]
+    fn what_is_asked_of_a_signature() {
+        let asked = r#"=anchor apple generic and certificate leaf[subject.OU] = "A1B2C3D4E5""#;
+        assert_eq!(requirement(TEAM), Ok(asked.into()));
+        for bad in ["", "not set", "A1B2C3D4E", "A1B2C3D4E56", "A1B2C3D4E\"", "A1B2C3D4 5", "A1B2C3D4\u{e9}"] {
+            assert!(requirement(bad).is_err(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn the_team_is_read_from_what_codesign_says() {
         let said = |team: &str| {
@@ -1164,7 +1246,9 @@ esac"#;
             team_in(&text.lines().map(str::to_string).collect::<Vec<_>>())
         };
         assert_eq!(said("TeamIdentifier=A1B2C3D4E5"), Some(Some(TEAM.into())));
-        assert_eq!(said("TeamIdentifier=not set"), Some(None));
+        assert_eq!(said("TeamIdentifier=not set\nSignature=adhoc"), Some(None));
+        // Signed with a certificate that somebody made at home.
+        assert_eq!(said("TeamIdentifier=not set"), None);
         assert_eq!(said("TeamIdentifier="), None);
         assert_eq!(said("Signature=adhoc"), None);
         assert_eq!(said("TeamIdentifier=A1B2C3D4E5\nTeamIdentifier=not set"), None);
@@ -1212,6 +1296,41 @@ esac"#;
             all,
             ["-n", "--env", &home, "--env", "TANGLE_UPDATE_URL=1", "--env", "TANGLE_UPDATE_RESTART=1", "/Applications/Tangle Browser.app"]
         );
+    }
+
+    /// Apple's own programs, with two disk images that were really published and
+    /// signed: `TANGLE_TEST_IMAGES=old.dmg:new.dmg cargo test the_real_images --
+    /// --ignored --nocapture`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs TANGLE_TEST_IMAGES"]
+    fn the_real_images_are_known_to_be_ours() {
+        let mac = Mac::new("mac-published");
+        let tools = Tools::OF_THE_SYSTEM;
+        let images = std::env::var("TANGLE_TEST_IMAGES").expect("TANGLE_TEST_IMAGES");
+        let (old, new) = images.split_once(':').expect("two images");
+        let updates = mac.folder.updates();
+        let app = |name: &str| updates.join(name);
+        for (image, name) in [(old, "old.app"), (new, "new.app")] {
+            unpack(Path::new(image), &updates.join("mount"), &app(name), &tools).unwrap();
+        }
+        let started = Instant::now();
+        check(&app("new.app"), &app("old.app"), &tools).unwrap();
+        println!("one check took {:?}", started.elapsed());
+
+        // The same app, signed again by nobody.
+        let args = ["--force", "--deep", "--sign", "-"].map(OsStr::new);
+        tools.run("ditto", &[app("new.app").as_os_str(), app("spot.app").as_os_str()]).unwrap();
+        tools.run("codesign", &args.into_iter().chain([app("spot.app").as_os_str()]).collect::<Vec<_>>()).unwrap();
+        for (new, running) in [("spot.app", "old.app"), ("new.app", "spot.app")] {
+            let why = check(&app(new), &app(running), &tools).unwrap_err();
+            println!("{new} for {running}: {why}");
+        }
+        // And with one byte more in it than was signed.
+        let info = app("new.app").join("Contents/Info.plist");
+        let text = [fs::read(&info).unwrap(), b"\n".to_vec()].concat();
+        fs::write(info, text).unwrap();
+        println!("changed: {}", check(&app("new.app"), &app("old.app"), &tools).unwrap_err());
     }
 
     /// Apple's own programs, with a small app signed on the spot.

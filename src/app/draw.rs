@@ -300,7 +300,7 @@ impl Tangle {
         // Page content: live frame, or the last one we saw.
         let content_radius = CornerRadius { nw: 0, ne: 0, sw: radius as u8, se: radius as u8 };
         if let Some(tex) = &node.texture {
-            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let uv = cover(tex.resolution_vec2(), content.size());
             painter.add(egui::epaint::RectShape::filled(content, content_radius, Color32::WHITE).with_texture(tex.id(), uv));
             // A sleeping page shows its last frame dimmed; a frozen one is meant to look that way.
             if (node.page.is_none() || node.waking) && !node.frozen {
@@ -744,6 +744,23 @@ pub(super) fn bobbin(painter: &egui::Painter, center: Pos2, width: f32, look: [f
     }
 }
 
+/// The part of a picture that covers `area` without stretching: all of its
+/// width or height, from the top and centered. A page's last frame is the wrong
+/// shape for a moment after its card changes size.
+fn cover(picture: Vec2, area: Vec2) -> Rect {
+    let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if picture.min_elem() <= 0.0 || area.min_elem() <= 0.0 {
+        return all;
+    }
+    let k = (area.x / picture.x).max(area.y / picture.y);
+    let part = area / (picture * k);
+    // Off by a rounded pixel: show it whole, pixel for pixel.
+    if part.min_elem() > 0.995 {
+        return all;
+    }
+    Rect::from_min_size(pos2((1.0 - part.x) / 2.0, 0.0), part)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +804,18 @@ mod tests {
             assert_eq!(thread_colour(1, way_back, yarn), THREAD);
             assert_eq!(thread_colour(2, way_back, yarn), THREAD_LIT);
         }
+    }
+
+    #[test]
+    fn a_picture_covers_a_card_of_another_shape_without_stretching() {
+        // The same shape, at any scale: all of it.
+        let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        assert_eq!(cover(vec2(1024.0, 720.0), vec2(1024.0, 720.0)), all);
+        assert_eq!(cover(vec2(2048.0, 1440.0), vec2(1024.0, 720.0)), all);
+        assert_eq!(cover(vec2(1280.0, 900.0), vec2(1024.0, 720.4)), all);
+        // A wider card shows the top of the page.
+        assert_eq!(cover(vec2(1000.0, 1000.0), vec2(1000.0, 500.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 0.5)));
+        // A taller one shows its middle.
+        assert_eq!(cover(vec2(1000.0, 500.0), vec2(500.0, 500.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
     }
 }

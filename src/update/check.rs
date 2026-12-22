@@ -43,9 +43,7 @@ pub(super) struct Releases<'a> {
 
 impl Source for Releases<'_> {
     fn latest(&self) -> Result<Release, String> {
-        let list = format!("{}/latest/download/update.json", self.base);
-        let json = fetch::text(&list)?;
-        let signature = fetch::text(&format!("{list}.minisig"))?;
+        let (json, signature) = fetch::list(&format!("{}/latest/download/update.json", self.base))?;
         manifest::read(json.as_bytes(), &signature, &self.keys, manifest::system()).map_err(|refusal| {
             let why = match refusal {
                 Refusal::Signature => "the list is not signed by a known key",

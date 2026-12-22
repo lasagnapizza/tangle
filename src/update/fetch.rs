@@ -13,17 +13,39 @@ use std::time::{Duration, Instant};
 use ureq::http::{HeaderMap, Response, header};
 
 const CONNECT: Duration = Duration::from_secs(20);
-/// How long a server may send nothing. There is no limit on the whole: a slow
-/// line gets there in the end.
-const QUIET: Duration = Duration::from_secs(60);
+/// How long the list and its signature may take together. They are so small that
+/// only a server that means to keep us waiting needs longer.
+const LIST: Duration = Duration::from_secs(2 * 60);
 /// The list and its signature are far smaller than this.
 const TEXT_LIMIT: u64 = 64 * 1024;
 const TELL_EVERY: Duration = Duration::from_millis(100);
+/// How slow a download may be. There is no limit on the whole of it: a slow line
+/// gets there in the end.
+struct Pace {
+    /// How long a server may send nothing.
+    quiet: Duration,
+    /// At least so many bytes have to come in every stretch of this length. A
+    /// byte now and then would otherwise go on for years, without a word to anyone.
+    least: u64,
+    stretch: Duration,
+}
+/// 3 KB a second, over three minutes.
+const PACE: Pace = Pace { quiet: Duration::from_secs(60), least: 3 * 1024 * 180, stretch: Duration::from_secs(180) };
 const NOT_SIGNED: &str = "the file is not the one that was signed";
 
+/// The list of a release at `url`, and its signature beside it.
+pub fn list(url: &str) -> Result<(String, String), String> {
+    list_within(url, LIST)
+}
+
+fn list_within(url: &str, limit: Duration) -> Result<(String, String), String> {
+    let until = Instant::now() + limit;
+    Ok((text(url, until)?, text(&format!("{url}.minisig"), until)?))
+}
+
 /// The text at `url`, at most 64 KB of it.
-pub fn text(url: &str) -> Result<String, String> {
-    let response = get(url, 0, QUIET)?;
+fn text(url: &str, until: Instant) -> Result<String, String> {
+    let response = get(url, 0, PACE.quiet, Some(until.saturating_duration_since(Instant::now())))?;
     if response.status() != 200 {
         return Err(format!("the server answered {}", response.status()));
     }
@@ -46,18 +68,18 @@ pub fn file(
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
-    fetch(url, release, dir, progress, go_on, QUIET)
+    fetch(url, release, dir, progress, go_on, &PACE)
 }
 
-/// `file`, with the silence it puts up with as a parameter so that a test does
-/// not have to sit through a minute of it.
+/// `file`, with the pace as a parameter so that a test does not have to sit
+/// through minutes of it.
 fn fetch(
     url: &str,
     release: &Release,
     dir: &Path,
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
-    quiet: Duration,
+    pace: &Pace,
 ) -> Result<PathBuf, String> {
     let whole = dir.join(format!("{}-{}", release.version, release.name));
     let part = dir.join(format!("{}-{}.part", release.version, release.name));
@@ -83,7 +105,7 @@ fn fetch(
         have = 0;
     }
     if have < release.size {
-        download(url, release, &part, have, progress, go_on, quiet)?;
+        download(url, release, &part, have, progress, go_on, pace)?;
     } else {
         progress(have);
     }
@@ -109,13 +131,13 @@ fn download(
     mut have: u64,
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
-    quiet: Duration,
+    pace: &Pace,
 ) -> Result<(), String> {
     if !go_on() {
         return Err("stopped".into());
     }
 
-    let mut response = get(url, have, quiet)?;
+    let mut response = get(url, have, pace.quiet, None)?;
     // A server that cannot go on from there is asked once for the whole file.
     let unusable = match response.status().as_u16() {
         416 => true,
@@ -125,7 +147,7 @@ fn download(
     if have > 0 && unusable {
         std::fs::remove_file(part).map_err(disk)?;
         have = 0;
-        response = get(url, have, quiet)?;
+        response = get(url, have, pace.quiet, None)?;
     }
 
     let total = match response.status().as_u16() {
@@ -160,16 +182,24 @@ fn download(
     let mut buffer = vec![0; 64 * 1024];
     progress(have);
     let mut told = Instant::now();
+    let mut stretch = (Instant::now(), have);
     loop {
         if !go_on() {
             return Err("stopped".into());
+        }
+        if stretch.0.elapsed() >= pace.stretch {
+            if have - stretch.1 < pace.least {
+                return Err("too slow to go on now".into());
+            }
+            stretch = (Instant::now(), have);
         }
         let n = body.read(&mut buffer).map_err(|e| format!("cut off: {e}"))?;
         if n == 0 {
             break;
         }
         if have + n as u64 > release.size {
-            // What was written came from the same answer, so none of it is kept.
+            // Whatever this is, it is not the file. Nobody can tell which part of
+            // it is wrong, so what came in earlier goes too.
             let _ = std::fs::remove_file(part);
             return Err("the server sent more than the file".into());
         }
@@ -188,21 +218,30 @@ fn download(
 
 /// Asks for `url` from byte `from` on, following redirects. Every status comes
 /// back as a response, for the caller to judge. Nothing is sent that says who
-/// is asking or which version they have.
-fn get(url: &str, from: u64, quiet: Duration) -> Result<Response<ureq::Body>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .user_agent("Tangle")
-        .http_status_as_error(false)
-        .timeout_connect(Some(CONNECT))
-        // Each read on its own. `timeout_recv_body` would limit the whole body.
-        .timeout_per_read(Some(quiet))
-        .build()
-        .into();
-    let mut request = agent.get(url);
+/// is asking or which version they have. Each read may take `quiet`, and all of
+/// it `limit`, if there is one.
+fn get(url: &str, from: u64, quiet: Duration, limit: Option<Duration>) -> Result<Response<ureq::Body>, String> {
+    let mut request = agent(url, quiet, limit).get(url);
     if from > 0 {
         request = request.header(header::RANGE, format!("bytes={from}-"));
     }
     request.call().map_err(|e| e.to_string())
+}
+
+fn agent(url: &str, quiet: Duration, limit: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent("Tangle")
+        .http_status_as_error(false)
+        // Redirects too. Only a server of one's own, for testing, goes without.
+        .https_only(url.starts_with("https://"))
+        .timeout_global(limit)
+        .timeout_connect(Some(CONNECT))
+        // The head of an answer is as small as the list.
+        .timeout_recv_response(Some(LIST))
+        // Each read on its own. `timeout_recv_body` would limit the whole body.
+        .timeout_per_read(Some(quiet))
+        .build()
+        .into()
 }
 
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -611,7 +650,8 @@ mod tests {
             }
         });
         let folder = Folder::new("slow");
-        let got = fetch(&slow.url, &release(), &folder.0, &|_| {}, &|| true, quiet);
+        let pace = Pace { quiet, ..PACE };
+        let got = fetch(&slow.url, &release(), &folder.0, &|_| {}, &|| true, &pace);
         assert_eq!(got, Ok(folder.whole()));
 
         let silent = serve(|_, stream| {
@@ -620,7 +660,7 @@ mod tests {
         });
         let folder = Folder::new("silent");
         let began = Instant::now();
-        assert!(fetch(&silent.url, &release(), &folder.0, &|_| {}, &|| true, quiet).is_err());
+        assert!(fetch(&silent.url, &release(), &folder.0, &|_| {}, &|| true, &pace).is_err());
         assert!(began.elapsed() < Duration::from_secs(3));
         assert_eq!(std::fs::read(folder.part()).unwrap(), body()[..1000]);
     }
@@ -632,8 +672,67 @@ mod tests {
             let status = if head.starts_with("get /gone ") { "404 Not Found" } else { "200 OK" };
             send(stream, status, &format!("Content-Length: {length}\r\n"), &vec![b'a'; length]);
         });
-        assert_eq!(text(&server.url).map(|t| t.len() as u64), Ok(TEXT_LIMIT));
-        assert!(text(&format!("{}/big", server.url)).is_err());
-        assert!(text(&format!("{}/gone", server.url)).is_err());
+        let text = |path| text(&format!("{}{path}", server.url), Instant::now() + LIST);
+        assert_eq!(text("/").map(|t| t.len() as u64), Ok(TEXT_LIMIT));
+        assert!(text("/big").is_err());
+        assert!(text("/gone").is_err());
+    }
+
+    /// Sends a byte every now and then, for five seconds: never quiet for long.
+    fn drip(stream: &mut TcpStream) {
+        for _ in 0..100 {
+            sleep(Duration::from_millis(50));
+            if stream.write_all(b"x").is_err() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_drips_does_not_hold_up_a_check() {
+        // The list, its signature, or already the head of the answer.
+        for slow in ["get /list ", "get /list.minisig ", "head"] {
+            let server = serve(move |head, stream| {
+                if slow == "head" {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nX: ");
+                    drip(stream);
+                } else if head.starts_with(slow) {
+                    send(stream, "200 OK", "Content-Length: 100\r\n", b"");
+                    drip(stream);
+                } else {
+                    send(stream, "200 OK", "Content-Length: 1\r\n", b"x");
+                }
+            });
+            let began = Instant::now();
+            assert!(list_within(&format!("{}/list", server.url), Duration::from_millis(600)).is_err(), "{slow}");
+            assert!(began.elapsed() < Duration::from_secs(3), "{slow}: {:?}", began.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_download_that_hardly_moves_is_left_for_later() {
+        let server = serve(|_, stream| {
+            send(stream, "200 OK", &format!("Content-Length: {SIZE}\r\n"), &vec![b'x'; 1000]);
+            drip(stream);
+        });
+        let folder = Folder::new("drips");
+        let pace = Pace { least: 100, stretch: Duration::from_millis(400), ..PACE };
+        let began = Instant::now();
+        let why = fetch(&server.url, &release(), &folder.0, &|_| {}, &|| true, &pace).unwrap_err();
+        assert!(why.contains("slow"), "{why}");
+        assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+        // What came is as good as any, and the next try goes on from there.
+        let kept = std::fs::read(folder.part()).unwrap().len();
+        assert!((1000..SIZE).contains(&kept), "{kept}");
+    }
+
+    /// Also after a redirect, which is how a download could be led off to one.
+    #[test]
+    fn a_safe_address_never_leads_to_an_unsafe_one() {
+        let server = serve(|head, stream| give(head, stream, &body(), SIZE));
+        let ask = |base| agent(base, PACE.quiet, None).get(&server.url).call().is_ok();
+        assert!(!ask("https://github.com/x"));
+        assert_eq!(server.requests().len(), 0);
+        assert!(ask(&server.url));
     }
 }

@@ -14,56 +14,6 @@
   #error Run packaging/windows.sh, which sets what this needs to know.
 #endif
 
-[Setup]
-; This id is how Windows knows a newer installer is the same app. Never change it.
-AppId={{463EE218-BBFE-4E34-9A84-A0106906286A}
-AppName={#AppName}
-AppVersion={#AppVersion}
-DefaultDirName={autopf}\{#AppName}
-DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-; Windows 10, the oldest this Chromium supports.
-MinVersion=10.0
-#if Arch == "arm64"
-ArchitecturesAllowed=arm64
-ArchitecturesInstallIn64BitMode=arm64
-#else
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
-#endif
-OutputDir=..\..\dist
-OutputBaseFilename={#Folder}-setup
-SetupIconFile=..\..\dist\tangle.ico
-UninstallDisplayIcon={app}\tangle.exe
-UninstallDisplayName={#AppName}
-Compression=lzma2/max
-SolidCompression=yes
-WizardStyle=modern
-
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-
-; An update is unpacked beside what is installed, and PutInPlace moves it over
-; once all of it is there. The compiler stores each file once. What is new in this
-; version also goes right to its place, for the uninstaller to know it.
-[Files]
-Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: not Updating; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: Updating; Flags: onlyifdoesntexist recursesubdirs createallsubdirs
-Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}\new-version"; Check: Updating; Flags: ignoreversion recursesubdirs createallsubdirs
-
-[UninstallDelete]
-; Left by an update that was cut short, or that somebody still ran the old
-; version of.
-Type: filesandordirs; Name: "{app}\new-version"
-Type: filesandordirs; Name: "{app}\old-version-*"
-
-[Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tangle.exe"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tangle.exe"; Tasks: desktopicon
-
-[Run]
-Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
-
 ; Size is what all of the files take up, added up here one folder at a time.
 #define Root SourcePath + "..\..\dist\" + Folder + "\"
 #define Size 0
@@ -93,10 +43,63 @@ Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flag
   #error There is nothing to install.
 #endif
 
+[Setup]
+; This id is how Windows knows a newer installer is the same app. Never change it.
+AppId={{463EE218-BBFE-4E34-9A84-A0106906286A}
+AppName={#AppName}
+AppVersion={#AppVersion}
+DefaultDirName={autopf}\{#AppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+; Windows 10, the oldest this Chromium supports.
+MinVersion=10.0
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
+OutputDir=..\..\dist
+OutputBaseFilename={#Folder}-setup
+SetupIconFile=..\..\dist\tangle.ico
+UninstallDisplayIcon={app}\tangle.exe
+UninstallDisplayName={#AppName}
+; Setup counts no file that has a Check, or counts it twice.
+ExtraDiskSpaceRequired={#Size}
+UninstallDisplaySize={#Size}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+; An update is unpacked beside what is installed, and PutInPlace moves it over
+; once all of it is there. The compiler stores each file once. What is new in this
+; version also goes right to its place, for the uninstaller to know it.
+[Files]
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: not Updating; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: Updating; Flags: onlyifdoesntexist recursesubdirs createallsubdirs
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}\new-version"; Check: Updating; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+; Left by an update that was cut short, or that somebody still ran the old
+; version of.
+Type: filesandordirs; Name: "{app}\new-version"
+Type: filesandordirs; Name: "{app}\old-version-*"
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tangle.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tangle.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
 [Code]
 // Tangle updates itself by running this installer with /update=1, and with
-// /relaunch=1 to be opened again afterwards. SetupMutex is all of what follows
-// that also happens in an install a person runs.
+// /relaunch=1 to be opened again afterwards. Of what follows, an install a person
+// runs only has SetupMutex and ForgetOldFolders.
 
 const
   // There for as long as this installer may be replacing files. A Tangle that
@@ -174,26 +177,6 @@ begin
   end;
 end;
 
-// Deletes both versions' folders beside the program. False when somebody still
-// runs from one, which then stays.
-function ClearWay: Boolean;
-var
-  App: String;
-  Found: TFindRec;
-begin
-  App := ExpandConstant('{app}\');
-  Result := not DirExists(App + 'new-version') or DelTree(App + 'new-version', True, True, True);
-  if FindFirst(App + 'old-version-*', Found) then
-  try
-    repeat
-      if not DelTree(App + Found.Name, True, True, True) then
-        Result := False;
-    until not FindNext(Found);
-  finally
-    FindClose(Found);
-  end;
-end;
-
 // Names all files in the folder Root + Sub, from Root on.
 procedure ListFiles(const Root, Sub: String; Files: TStringList);
 var
@@ -209,6 +192,167 @@ begin
     until not FindNext(Found);
   finally
     FindClose(Found);
+  end;
+end;
+
+// All files in Folder. The program is the last: it is swapped last and goes back
+// first, so as long as anything is missing it is still the old one, which knows
+// that the update did not work and tries again.
+function FilesOf(const Folder: String): TStringList;
+var
+  I: Integer;
+begin
+  Result := TStringList.Create;
+  ListFiles(Folder + '\', '', Result);
+  I := Result.IndexOf('tangle.exe');
+  if I >= 0 then
+  begin
+    Result.Delete(I);
+    Result.Add('tangle.exe');
+  end;
+end;
+
+// The folders that hold files of a version that was replaced. One of them can only
+// be deleted once `<folder>.done` is beside it: all of the new version was in its
+// place then. Without that, some of what it holds may be nowhere else.
+function OldFolders: TStringList;
+var
+  App: String;
+  Found: TFindRec;
+begin
+  Result := TStringList.Create;
+  App := ExpandConstant('{app}\');
+  if FindFirst(App + 'old-version-*', Found) then
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+        Result.Add(App + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure MarkDone(const Folder: String);
+begin
+  if not SaveStringToFile(Folder + '.done', '', False) then
+    Log('Not marked as done: ' + Folder);
+end;
+
+// Deletes what an update has left beside the program and nobody needs. False when
+// some of it is still in use, and stays.
+function ClearWay: Boolean;
+var
+  New: String;
+  Folders: TStringList;
+  I: Integer;
+begin
+  New := ExpandConstant('{app}\new-version');
+  Result := not DirExists(New) or DelTree(New, True, True, True);
+  Folders := OldFolders;
+  try
+    for I := 0 to Folders.Count - 1 do
+      if FileExists(Folders[I] + '.done') then
+      begin
+        // The mark goes last, or what is left would be taken for the only copy.
+        if DelTree(Folders[I], True, True, True) then
+          DeleteFile(Folders[I] + '.done')
+        else
+          Result := False;
+      end;
+  finally
+    Folders.Free;
+  end;
+end;
+
+// Deletes a folder with no files in it, however deep. Any file keeps it there.
+procedure RemoveEmpty(const Folder: String);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(Folder + '\*', Found) then
+  try
+    repeat
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Name <> '.') and (Found.Name <> '..') then
+        RemoveEmpty(Folder + '\' + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  RemoveDir(Folder);
+end;
+
+// Moves one old file back. The new one has to go first, and comes back if the old
+// one can't be moved: better that than none.
+function Return(const App, New, Old, Name: String): Boolean;
+begin
+  Result := False;
+  if FileExists(App + Name) then
+  begin
+    ForceDirectories(ExtractFileDir(New + Name));
+    DeleteFile(New + Name);
+    if not RenameFile(App + Name, New + Name) then
+      exit;
+  end;
+  ForceDirectories(ExtractFileDir(App + Name));
+  Result := RenameFile(Old + Name, App + Name);
+  if not Result then
+    RenameFile(New + Name, App + Name);
+end;
+
+// Moves all that Folder holds back to its place, however often that takes, for as
+// many times 250 ms as Limit says. What is not back by then stays in Folder.
+function GoBack(const Folder: String; const Limit: Integer): Boolean;
+var
+  App: String;
+  Files: TStringList;
+  I, Tries: Integer;
+begin
+  App := ExpandConstant('{app}\');
+  Files := FilesOf(Folder);
+  try
+    Tries := 0;
+    repeat
+      if Tries > 0 then
+        Sleep(250);
+      for I := Files.Count - 1 downto 0 do
+        if Return(App, App + 'new-version\', Folder + '\', Files[I]) then
+          Files.Delete(I);
+      Tries := Tries + 1;
+    until (Files.Count = 0) or (Tries > Limit);
+    Result := Files.Count = 0;
+    for I := 0 to Files.Count - 1 do
+      Log('Still not back in place: ' + Files[I]);
+  finally
+    Files.Free;
+  end;
+  if Result then
+  begin
+    Log('The old version is back in place.');
+    RemoveEmpty(Folder);
+  end;
+end;
+
+// Ends what an earlier update could not, or was cut short in: a mix of two
+// versions becomes the old one again.
+function FinishGoingBack: Boolean;
+var
+  Folders: TStringList;
+  I: Integer;
+begin
+  Result := True;
+  Folders := OldFolders;
+  try
+    for I := 0 to Folders.Count - 1 do
+      if not FileExists(Folders[I] + '.done') then
+      begin
+        Log('An earlier update did not end, going back: ' + Folders[I]);
+        // 120 waits of 250 ms make 30 s.
+        if not GoBack(Folders[I], 120) then
+          Result := False;
+      end;
+  finally
+    Folders.Free;
   end;
 end;
 
@@ -247,35 +391,61 @@ var
 begin
   App := ExpandConstant('{app}\');
   New := App + 'new-version\';
-  // One that somebody still runs from can be there.
-  I := 1;
-  while DirExists(App + 'old-version-' + IntToStr(I)) do
+  // One that somebody still runs from can be there. A mark without its folder is
+  // of one that is gone, and must not count for this one.
+  I := 0;
+  repeat
     I := I + 1;
-  Old := App + 'old-version-' + IntToStr(I) + '\';
-  Files := TStringList.Create;
+    Old := App + 'old-version-' + IntToStr(I);
+    if not DirExists(Old) then
+      DeleteFile(Old + '.done');
+  until not DirExists(Old) and not FileExists(Old + '.done');
+  Files := FilesOf(App + 'new-version');
   try
-    ListFiles(New, '', Files);
     Done := 0;
-    while (Done < Files.Count) and Swap(App, New, Old, Files[Done]) do
+    while (Done < Files.Count) and Swap(App, New, Old + '\', Files[Done]) do
       Done := Done + 1;
     if Done < Files.Count then
     begin
       Log('Going back to the old version, this could not be replaced: ' + Files[Done]);
-      for I := Done - 1 downto 0 do
-        if RenameFile(App + Files[I], New + Files[I]) and FileExists(Old + Files[I]) then
-          RenameFile(Old + Files[I], App + Files[I]);
+      // 1200 waits of 250 ms make 5 minutes. Nobody can use Tangle before.
+      GoBack(Old, 1200);
     end
     else
+    begin
+      MarkDone(Old);
       Log('All in place: ' + IntToStr(Done));
+    end;
   finally
     Files.Free;
   end;
 end;
 
+// A person who installs by hand puts every file in its place. What an update left
+// is of no use then, and going back to it later would undo this install.
+procedure ForgetOldFolders;
+var
+  Folders: TStringList;
+  I: Integer;
+begin
+  Folders := OldFolders;
+  try
+    for I := 0 to Folders.Count - 1 do
+      MarkDone(Folders[I]);
+  finally
+    Folders.Free;
+  end;
+  ClearWay;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if Updating and (CurStep = ssPostInstall) then
-    PutInPlace;
+  if CurStep <> ssPostInstall then
+    exit;
+  if Updating then
+    PutInPlace
+  else
+    ForgetOldFolders;
 end;
 
 // Tangle may still be closing, or a second one may be running from the same
@@ -299,6 +469,11 @@ begin
     end;
     Sleep(250);
     Tries := Tries + 1;
+  end;
+  if not FinishGoingBack then
+  begin
+    Result := 'Files of Tangle Browser are still in use.';
+    exit;
   end;
   ClearWay;
   // Setup only looks at this when a person runs it. Both versions are there for a

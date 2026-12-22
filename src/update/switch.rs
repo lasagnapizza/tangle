@@ -6,7 +6,9 @@
 //! replaced only if it is the running version: it can have been replaced since
 //! this process started, and then it is neither the old one nor ours to touch.
 
-use super::fetch::{Hashed, Miss, NOT_SIGNED};
+use super::fetch::Miss;
+#[cfg(target_os = "linux")]
+use super::fetch::{Hashed, NOT_SIGNED};
 use super::install::{self, Install};
 use super::manifest::{self, Release, Version};
 use super::record::{Launch, Record, Waiting, log_in};

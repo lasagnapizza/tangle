@@ -231,10 +231,10 @@ elsewhere, the script that counts visits and downloads. The page is a board: Nig
 bottom, and one thread that runs the whole way down, looping between the
 parts. It tells one night's rabbit hole, with a time on every stop.
 
-1. **The lead.** The line, two sentences on what it is, the button (Get
-   Tangle), and a small board that grows: three pages, two links, a note and
-   Bobbin. A visitor can start it over and click the links in the cards to grow
-   it themselves.
+1. **The lead.** One centred column: the line, two short sentences, the button
+   (Get Tangle), and under them, wide, the film: one night in the app itself,
+   in half a minute, with real websites in the cards, from an empty board to
+   the thread that leads back.
 2. **Meanwhile, in a normal browser.** A tab bar squeezed until each tab shows
    two letters. "Which one was the bridges thing?"
 3. **11:04 pm. It starts with one page.** Drawn as a page card, with what you
@@ -261,21 +261,26 @@ parts. It tells one night's rabbit hole, with a time on every stop.
 Each stop is drawn as the thing it describes, so no two parts share a layout.
 One action on the page, repeated: Get Tangle.
 
-- The parts you can play with (the board that grows, the note's colours, the
-  tree) are hidden checkboxes and radio buttons with labels. They need no
-  script and work from the keyboard.
+- The parts you can play with (the note's colours, the tree) are hidden
+  checkboxes and radio buttons with labels. They need no script and work from
+  the keyboard.
 - The page's own script does three things. It draws each stretch of
   thread to the page's real width and lets it out along its own length as you
   scroll to it, the way a thread is pulled. It picks out the download for the
   visitor's computer: that thread stays Thread, the other two go Loose like a
-  link you are not on, and Bobbin sits on that card. And it makes Bobbin's
-  eyes follow the pointer. Without the script the thread is simply there,
-  whole, and the three downloads are alike.
+  link you are not on, and Bobbin sits on that card. And it plays the film,
+  silent and in a loop, while the film is on screen. Without the script the
+  thread is simply there, whole, the three downloads are alike, and the film is
+  a plain player.
 - Where the browser can, each stop arrives as you scroll to it. Nothing moves
-  for a reader who asks for reduced motion.
+  for a reader who asks for reduced motion except the film, which is silent
+  and has a Pause button. The film waits for Play only when the browser asks
+  to save data.
 - `site/lockup.svg` and `site/favicon.svg` are copies of `brand/lockup.svg` and
   `brand/icon.svg`. The two fonts in `site/fonts` are the brand's, cut down to
   Latin letters. `site/og.png` is the picture a shared link shows.
+- `site/film.mp4` is the film and `site/film.webp` its first frame, shown until
+  it plays.
 
 The download buttons point at the latest release on GitHub
 (`releases/latest/download/` and the file's name).

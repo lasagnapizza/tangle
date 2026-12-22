@@ -42,62 +42,25 @@
 <section class="hero wrap" id="top">
   <div class="hero__words">
     <h1>The browser that knows how you <span class="underlined">got here.<svg viewBox="0 0 300 26" aria-hidden="true"><path pathLength="1" d="M4 15C60 5 112 23 170 13 212 6 216-5 197 0 181 4 190 21 231 17 262 14 281 11 297 13"/></svg></span></h1>
-    <p class="hero__lead">Tangle Browser puts every page on a canvas as a card. Follow a link and the new page stays tied to the one it came from. Get lost on purpose, then follow the thread back.</p>
+    <p class="hero__lead">Every page is a card on a canvas, tied to the page it came from. Get lost on purpose, then follow the thread back.</p>
     <div class="hero__actions">
       <a class="button" href="#install">Get Tangle</a>
       <a class="quiet-link" href="https://github.com/lasagnapizza/tangle">Read the source</a>
     </div>
-    <p class="hero__facts">Open source. Written in Rust, no Electron. For Linux, Windows and macOS.</p>
   </div>
 
-  <!-- A small board that grows. It needs no script: the links in the cards are labels for the hidden choices below. -->
-  <div class="demo">
-    <input class="unseen" type="radio" name="hop" id="hop1" aria-label="Start over with one page">
-    <input class="unseen" type="radio" name="hop" id="hop2" aria-label="Follow the first link">
-    <input class="unseen" type="radio" name="hop" id="hop3" aria-label="Follow the second link">
-    <input class="unseen" type="radio" name="hop" id="hop4" aria-label="Add a note">
-    <div class="board well">
-      <svg class="board__threads" viewBox="0 0 540 500" aria-hidden="true">
-        <path class="t1" pathLength="1" d="M240 150C276 150 264 176 300 176"/><circle class="grow g2" cx="240" cy="150" r="5"/>
-        <path class="t2" pathLength="1" d="M408 266C408 300 492 290 482 328 475 355 436 346 446 321 456 298 496 328 472 368 459 389 438 392 406 392"/><circle class="grow g3" cx="408" cy="266" r="5"/>
-      </svg>
-      <div class="page" style="--x: 24; --y: 28; --h: 186">
-        <div class="page__bar"><i class="fav" style="--c: var(--sky)"></i>Graph theory</div>
-        <div class="page__body">
-          <div class="page__title">Graph theory</div>
-          <div class="page__text">The study of dots joined by lines. It began with a puzzle about a walk, the <label class="l1" for="hop2">Seven Bridges of K&ouml;nigsberg</label>.</div>
-        </div>
-      </div>
-      <div class="page grow g2" style="--x: 300; --y: 92; --h: 174">
-        <div class="page__bar"><i class="fav" style="--c: var(--mint)"></i>Seven Bridges of K&ouml;nigsberg</div>
-        <div class="page__body">
-          <div class="page__title">Seven Bridges</div>
-          <div class="page__row">
-            <div class="page__text">Cross all seven once? You cannot, proved <label class="l2" for="hop3">Leonhard Euler</label>.</div>
-            <svg class="bridges" viewBox="0 0 150 96" role="img" aria-label="The seven bridges drawn as a graph"><path d="M40 48Q54 18 92 12M40 48Q76 34 92 12M40 48Q54 78 92 84M40 48Q76 62 92 84M92 12l36 36-36 36M40 48h88"/><circle cx="40" cy="48" r="7"/><circle cx="92" cy="12" r="7"/><circle cx="92" cy="84" r="7"/><circle cx="128" cy="48" r="7"/></svg>
-          </div>
-        </div>
-      </div>
-      <div class="page grow g3" style="--x: 190; --y: 316; --h: 156">
-        <div class="page__bar"><i class="fav" style="--c: var(--pink)"></i>Leonhard Euler</div>
-        <div class="page__body">
-          <div class="page__title">Leonhard Euler</div>
-          <div class="page__text">Swiss mathematician, 1707 to 1783. He settled the bridges and started a field.</div>
-        </div>
-      </div>
-      <div class="board__note grow g4">came for graph theory, stayed for the bridges</div>
-      <svg class="bobbin" viewBox="0 0 160 94" aria-hidden="true"><use href="#thread"/><g class="pupils"><circle cx="29.0" cy="35.1" r="10.0"/><circle cx="131.0" cy="35.1" r="10.0"/></g></svg>
-    </div>
-    <div class="demo__say">
-      <div class="say0">Three pages, two links, one note. <label class="pill" for="hop1">Try it yourself</label></div>
-      <div class="say1">Click the outlined link in the card.</div>
-      <div class="say3">Now leave yourself a note. <label class="pill pill--thread" for="hop4">+ Note</label></div>
-      <div class="say4">That is the whole idea. <label class="pill" for="hop1">Again</label></div>
+  <!-- The film. With no script it is a plain player; the script swaps the player's bar for one button. -->
+  <div class="film">
+    <video src="film.mp4" poster="film.webp" width="1600" height="900" controls muted loop playsinline preload="none" aria-label="One night in Tangle Browser, in half a minute" aria-describedby="film-story"></video>
+    <p class="unseen" id="film-story">A page about graph theory opens as a card on an empty board. It grows to fill the window and goes back to its place. Its links open more cards, each tied to the last by a red thread, until the night ends at a page about meatballs. By then the board is a mess. One click sorts it into a tree, and the thread lights up all the way back to the first page.</p>
+    <div class="film__foot">
+      <p>Open source. Written in Rust, no Electron. For Linux, Windows and macOS.</p>
+      <button class="film__play" type="button" hidden>Play</button>
     </div>
   </div>
 </section>
 
-<div class="wrap"><svg class="thread" data-from="160" data-to="500" viewBox="0 0 1000 130" height="130" preserveAspectRatio="none" aria-hidden="true"><path d="M160 0 C160 39 210 68 296 68 C344 68 370 55 364 40 C358 23 302 23 296 40 C290 57 324 74 370 77 C460 81 500 94 500 130"/></svg></div>
+<div class="wrap"><svg class="thread" data-from="500" data-to="500" viewBox="0 0 1000 150" height="150" preserveAspectRatio="none" aria-hidden="true"><path d="M500 0 C500 45 380 78 466 78 C514 78 540 63 534 46 C528 27 472 27 466 46 C460 66 494 86 540 88 C630 93 500 108 500 150"/></svg></div>
 
 <section class="tabs wrap" aria-labelledby="tabs-title">
   <p class="eyebrow">MEANWHILE, IN A NORMAL BROWSER</p>
@@ -358,8 +321,8 @@ cd tangle
 </footer>
 
 <!-- Nothing above needs this script. It does three things: the thread is let
-     out along its own length as you scroll, the download for this computer is
-     picked out, and Bobbin's eyes follow the pointer. -->
+     out along its own length as you scroll, the film plays while it is on
+     screen, and the download for this computer is picked out. -->
 <script>
 (() => {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -439,6 +402,28 @@ cd tangle
   addEventListener("load", lay);
   still.addEventListener("change", reveal);
 
+  // The film plays while it is on screen, unless you ask to save data. Once you
+  // press the button, what you chose goes. It has no sound.
+  const film = document.querySelector(".film video");
+  if (film) {
+    const play = document.querySelector(".film__play");
+    const saving = navigator.connection && navigator.connection.saveData;
+    let seen = false, chose = null;
+    const follow = () => {
+      if (seen && (chose === null ? !saving : chose)) film.play().catch(() => {});
+      else film.pause();
+    };
+    const choose = (on) => { chose = on; seen = true; follow(); };
+    const say = () => { play.textContent = film.paused ? "Play" : "Pause"; };
+    film.controls = false;
+    play.hidden = false;
+    play.addEventListener("click", () => choose(film.paused));
+    film.addEventListener("click", () => choose(film.paused));
+    for (const change of ["play", "pause"]) film.addEventListener(change, say);
+    new IntersectionObserver(([now]) => { seen = now.isIntersecting; follow(); }, { threshold: 0.35 }).observe(film);
+    say();
+  }
+
   // The download for this computer, when the browser says what it is: its
   // thread stays red and Bobbin sits on its card. An iPad calls itself a Mac,
   // and a phone that runs Linux is not what the Linux download is for.
@@ -455,17 +440,6 @@ cd tangle
     if (end) fan.append(end), end.classList.add("end--yours");
   }
 
-  const eyes = document.querySelector(".board .bobbin .pupils");
-  if (!eyes || !matchMedia("(pointer: fine)").matches) return;
-  addEventListener("pointermove", (e) => {
-    if (still.matches) { eyes.style.transform = ""; return; }
-    const box = eyes.ownerSVGElement.getBoundingClientRect();
-    const dx = e.clientX - (box.left + box.width / 2);
-    const dy = e.clientY - (box.top + box.height / 3);
-    const far = Math.hypot(dx, dy) || 1;
-    const reach = Math.min(1, far / 240) * 7;
-    eyes.style.transform = `translate(${(dx / far * reach).toFixed(1)}px, ${(dy / far * reach).toFixed(1)}px)`;
-  }, { passive: true });
 })();
 </script>
 </body>

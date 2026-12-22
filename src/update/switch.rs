@@ -304,6 +304,7 @@ pub fn settle(
     enabled: bool,
     program: &dyn Program,
     closing: &dyn Fn(bool),
+    now: u64,
 ) -> bool {
     let log = |line: &str| log_in(dir, &format!("at launch of {running}: {line}"));
     let mut record = Record::load(dir);
@@ -321,7 +322,7 @@ pub fn settle(
     // used up on a folder that may be opened again tomorrow.
     let held =
         record.waiting.take_if(|_| failed.is_some() || not_now.is_some() || install::stuck(install).is_some());
-    let launch = record.launch(running, &install.program(), enabled);
+    let launch = record.launch(running, &install.program(), enabled, now);
     if enabled && launch == Launch::Open && record.waiting.is_none() {
         record.waiting = held;
     }
@@ -655,7 +656,7 @@ mod tests {
 
         /// A switch to `version` of this copy that nobody has seen work.
         fn attempt(&self, version: Version, starts: u8) -> Attempt {
-            Attempt { version: version.to_string(), program: self.install().program(), old: Some(self.old()), starts }
+            Attempt { version: version.to_string(), program: self.install().program(), old: Some(self.old()), starts, at: NOW }
         }
 
         /// Asks and replaces, as every caller does.
@@ -669,7 +670,7 @@ mod tests {
         /// A launch of `running` from this path. True when it hands over.
         fn launch(&self, running: Version) -> bool {
             let install = self.install();
-            settle(&self.folder.updates(), &install, running, true, &Installed::new(&install, running), &|_| {})
+            settle(&self.folder.updates(), &install, running, true, &Installed::new(&install, running), &|_| {}, NOW)
         }
 
         /// What a person who starts it gets: launches until one stays. None of
@@ -811,7 +812,7 @@ mod tests {
         let link = apps.folder.updates().with_file_name("link");
         std::os::unix::fs::symlink(apps.folder.updates(), &link).unwrap();
         let install = apps.install();
-        assert!(settle(&link, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}));
+        assert!(settle(&link, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, NOW));
         assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
         assert_eq!(apps.target(), says(RUNNING));
     }
@@ -946,7 +947,7 @@ mod tests {
             let before = apps.record();
             if quitting {
                 let install = apps.install();
-                updater.switch(&Installed::new(&install, RUNNING));
+                updater.switch(&Installed::new(&install, RUNNING), NOW);
             } else {
                 assert!(apps.launch(RUNNING));
             }
@@ -969,7 +970,7 @@ mod tests {
             Record { waiting, attempt, ..Record::default() }.save(&apps.folder.updates()).unwrap();
             let before = apps.record();
             let program = Fake { version: Err("no answer".into()), ..Fake::new(|_, _| panic!("moved")) };
-            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}, NOW));
             assert_eq!((apps.record(), good.exists()), (before, true));
         }
         assert!(apps.folder.log().contains("no answer"), "{}", apps.folder.log());
@@ -980,7 +981,7 @@ mod tests {
         let apps = Apps::holding_old("ordinary-launch");
         let program = Fake::new(|_, _| panic!("moved"));
         Record { last_ok: NOW, ..Record::default() }.save(&apps.folder.updates()).unwrap();
-        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}, NOW));
         assert_eq!(program.asked.get(), 0);
     }
 
@@ -1024,12 +1025,12 @@ mod tests {
                 let waiting = Some(apps.folder.waiting("2.4.0"));
                 Record { waiting, attempt: Some(apps.attempt(NEWER, starts)), ..Record::default() }.save(&updates).unwrap();
                 let before = apps.record();
-                assert!(!settle(&updates, &install, running, true, &Installed::new(&install, running), &|_| {}));
+                assert!(!settle(&updates, &install, running, true, &Installed::new(&install, running), &|_| {}, NOW));
                 assert_eq!(apps.record(), before, "{running}");
 
                 let updater = Updater::new(updates.clone(), install.clone(), running, true, NOW, Box::new(|| {}));
                 updater.first_frame();
-                updater.switch(&Fake::new(|_, _| panic!("moved")));
+                updater.switch(&Fake::new(|_, _| panic!("moved")), NOW);
                 assert_eq!(apps.folder.saved().attempt, Some(apps.attempt(NEWER, starts)));
                 assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
                 assert_eq!(fs::read_to_string(&other).unwrap(), says(running));
@@ -1047,8 +1048,54 @@ mod tests {
         write(&waiting.file, &says(NEWER));
         Record { waiting: Some(waiting), attempt: Some(apps.attempt(NEWER, 1)), ..Record::default() }.save(&updates).unwrap();
         fs::remove_file(&apps.target).unwrap();
-        assert!(settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}));
+        assert!(settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, NOW));
         assert_eq!(fs::read_to_string(&other).unwrap(), says(NEWER));
+    }
+
+    /// One copy switched on quitting, and its file stays where it is.
+    #[test]
+    fn a_copy_that_is_never_opened_again_holds_up_the_others_for_a_week() {
+        const DAY: u64 = 24 * 60 * 60;
+        // The other one is opened every day, or stays open.
+        for stays_open in [false, true] {
+            let apps = Apps::holding_old("never-opened");
+            apps.waits();
+            let updates = apps.folder.updates();
+            let first = apps.install();
+            apps.folder.updater().switch(&Installed::new(&first, RUNNING), NOW);
+            assert_eq!(apps.target(), says(NEWER), "{}", apps.folder.log());
+
+            let other = apps.target.with_file_name("Other.AppImage");
+            write(&other, &says(RUNNING));
+            let install = Install::AppImage(other.clone());
+            let open = |now| {
+                assert!(!settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, now));
+                let updater = Updater::new(updates.clone(), install.clone(), RUNNING, true, now, Box::new(|| {}));
+                updater.first_frame();
+                updater
+            };
+            let updater = open(NOW + 60);
+            for day in 0..7 {
+                let now = NOW + day * DAY + 60;
+                let updater = if stays_open { &updater } else { &open(now) };
+                // Nothing would come of it, so nothing is promised.
+                assert_eq!((updater.status(), updater.note(now)), (Status::Held(NEWER), None), "{day}");
+                if !stays_open {
+                    updater.switch(&Installed::new(&install, RUNNING), now);
+                }
+                assert_eq!(fs::read_to_string(&other).unwrap(), says(RUNNING), "{day}");
+                assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING), "{day}");
+            }
+            let program = Installed::new(&install, RUNNING);
+            if stays_open {
+                updater.switch(&program, NOW + 7 * DAY);
+            } else {
+                assert!(settle(&updates, &install, RUNNING, true, &program, &|_| {}, NOW + 7 * DAY));
+            }
+            assert_eq!(fs::read_to_string(&other).unwrap(), says(NEWER), "{}", apps.folder.log());
+            let attempt = apps.folder.saved().attempt.unwrap();
+            assert_eq!((attempt.program, attempt.at), (install.program(), NOW + 7 * DAY));
+        }
     }
 
     #[test]
@@ -1066,7 +1113,7 @@ mod tests {
 
     fn begun(apps: &Apps) -> (Record, Waiting) {
         let mut record = Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() };
-        let waiting = record.begin(&apps.install().program()).unwrap();
+        let waiting = record.begin(&apps.install().program(), NOW).unwrap();
         (record, waiting)
     }
 
@@ -1124,7 +1171,7 @@ mod tests {
         let waiting = |enabled| {
             apps.waits();
             let program = Fake::new(|_, _| Err("no room".into()));
-            assert!(!settle(&updates, &apps.install(), RUNNING, enabled, &program, &|_| {}));
+            assert!(!settle(&updates, &apps.install(), RUNNING, enabled, &program, &|_| {}, NOW));
             updates.join("2.3.0").exists()
         };
         assert!(waiting(true));
@@ -1143,7 +1190,7 @@ mod tests {
                 Err("no room".into())
             });
             let closing = |on| words.borrow_mut().push(on);
-            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &closing));
+            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &closing, NOW));
             // Whoever is started meanwhile waits, and then is told that this one stays.
             assert_eq!((words.borrow().first(), words.borrow().last()), (Some(&true), Some(&false)));
             assert!(apps.old().exists());
@@ -1159,7 +1206,7 @@ mod tests {
         // The record can be read and not replaced.
         fs::create_dir(updates.join("record.tmp")).unwrap();
         let program = Fake::new(|_, _| panic!("moved"));
-        assert!(!settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {}));
+        assert!(!settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {}, NOW));
         assert!(apps.folder.log().contains("could not save"), "{}", apps.folder.log());
     }
 
@@ -1170,7 +1217,7 @@ mod tests {
         apps.waits();
         let nowhere = Install::AppImage(updates.join("not-there/Tangle.AppImage"));
         let program = Fake::new(|_, _| panic!("moved"));
-        assert!(!settle(&updates, &nowhere, RUNNING, true, &program, &|_| {}));
+        assert!(!settle(&updates, &nowhere, RUNNING, true, &program, &|_| {}, NOW));
         let saved = apps.folder.saved();
         assert_eq!((saved.tries.len(), saved.attempt), (0, None));
         assert_eq!(saved.waiting.unwrap().release.version, "2.3.0");
@@ -1186,15 +1233,15 @@ mod tests {
             Err("no room".into())
         });
         updater.set_enabled(false, NOW);
-        updater.switch(&program);
+        updater.switch(&program, NOW);
         assert_eq!((count.get(), apps.folder.saved().tries.len()), (0, 0));
 
         let updater = apps.folder.holding("2.3.0");
-        updater.switch(&program);
+        updater.switch(&program, NOW);
         assert_eq!((count.get(), apps.folder.saved().tries.get("2.3.0")), (1, Some(&1)));
         // Not again while that one is on record.
-        updater.switch(&program);
-        apps.folder.updater().switch(&program);
+        updater.switch(&program, NOW);
+        apps.folder.updater().switch(&program, NOW);
         assert_eq!(count.get(), 1);
         assert!(apps.folder.log().contains("no room"), "{}", apps.folder.log());
     }
@@ -1219,13 +1266,13 @@ mod tests {
         apps.waits();
         let started = Cell::new(0);
         let program = installer(&started);
-        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {});
+        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {}, NOW);
         for tries in 1..=3 {
             // On quitting, or at a launch when nobody got to quit.
             if tries == 2 {
                 assert!(launch());
             } else {
-                apps.folder.updater().switch(&program);
+                apps.folder.updater().switch(&program, NOW);
             }
             assert_eq!(started.get(), tries);
             let saved = apps.folder.saved();
@@ -1239,7 +1286,7 @@ mod tests {
             assert!(updates.join("2.3.0").exists());
         }
         assert_eq!(apps.folder.updater().status(), Status::GaveUp(NEWER));
-        apps.folder.updater().switch(&program);
+        apps.folder.updater().switch(&program, NOW);
         assert!(!launch());
         assert_eq!(started.get(), 3);
     }
@@ -1250,10 +1297,10 @@ mod tests {
         let updates = apps.folder.updates();
         apps.waits();
         let started = Cell::new(0);
-        apps.folder.updater().switch(&installer(&started));
+        apps.folder.updater().switch(&installer(&started), NOW);
         let program = Fake { version: Ok(NEWER), ..installer(&started) };
         for _ in 0..6 {
-            assert!(!settle(&updates, &apps.install(), NEWER, true, &program, &|_| {}));
+            assert!(!settle(&updates, &apps.install(), NEWER, true, &program, &|_| {}, NOW));
         }
         assert_eq!(started.get(), 1);
         assert!(!apps.folder.log().contains("back"), "{}", apps.folder.log());
@@ -1266,8 +1313,8 @@ mod tests {
         apps.waits();
         let started = Cell::new(0);
         let program = Fake { not_now: Some("not switching, a bad moment"), ..installer(&started) };
-        apps.folder.updater().switch(&program);
-        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+        apps.folder.updater().switch(&program, NOW);
+        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}, NOW));
         assert_eq!(started.get(), 0);
         let saved = apps.folder.saved();
         assert_eq!((saved.tries.len(), saved.attempt), (0, None));
@@ -1276,7 +1323,7 @@ mod tests {
 
         // The one that waited is this one by now, and its installer just ending.
         let program = Fake { version: Ok(NEWER), ..program };
-        assert!(!settle(&apps.folder.updates(), &apps.install(), NEWER, true, &program, &|_| {}));
+        assert!(!settle(&apps.folder.updates(), &apps.install(), NEWER, true, &program, &|_| {}, NOW));
         assert_eq!(apps.folder.log().matches("a bad moment").count(), 2, "{}", apps.folder.log());
         assert!(apps.folder.saved().waiting.is_none());
     }
@@ -1289,8 +1336,8 @@ mod tests {
         let busy = Fake::new(|_, _| Err("another update is being installed".into()));
         let program = Fake { by_installer: true, never_began: true, ..busy };
         for _ in 0..4 {
-            apps.folder.updater().switch(&program);
-            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+            apps.folder.updater().switch(&program, NOW);
+            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}, NOW));
             let saved = apps.folder.saved();
             assert_eq!((saved.tries.len(), saved.attempt), (0, None));
             assert_eq!(saved.waiting.unwrap().release.version, "2.3.0");
@@ -1299,9 +1346,9 @@ mod tests {
 
         // One that failed before stays counted.
         let failing = Fake { by_installer: true, ..Fake::new(|_, _| Err("no room".into())) };
-        apps.folder.updater().switch(&failing);
-        settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {});
-        apps.folder.updater().switch(&program);
+        apps.folder.updater().switch(&failing, NOW);
+        settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}, NOW);
+        apps.folder.updater().switch(&program, NOW);
         assert_eq!(apps.folder.saved().tries.get("2.3.0"), Some(&1));
     }
 
@@ -1313,7 +1360,7 @@ mod tests {
         let updates = apps.folder.updates();
         let started = Cell::new(0);
         let program = installer(&started);
-        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {});
+        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {}, NOW);
         apps.folder.put("2.2.0-setup.exe");
         // Half of the next one is still of use.
         apps.folder.put("2.3.0-setup.exe.part");

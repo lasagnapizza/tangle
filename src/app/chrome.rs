@@ -1222,6 +1222,9 @@ fn update_line(status: &Status, now: u64) -> (String, Option<(&'static str, Acti
         Status::Ready(version) => {
             (format!("{version} is ready for the next time you open Tangle."), Some(("Restart now", Action::RestartToUpdate)))
         }
+        Status::Held(version) => {
+            (format!("{version} is here, and waits for another copy of Tangle that is being updated."), None)
+        }
         Status::Stuck(version, Stuck::ReadOnly) => (format!("{version} is out, and this copy can't update itself."), get_it),
         Status::Stuck(version, Stuck::NotInApplications) => {
             (format!("{version} is out. Move Tangle to Applications to get updates."), get_it)
@@ -1631,6 +1634,7 @@ mod tests {
             (Status::Newest, "You have the newest version.", None),
             (Status::Getting(NEWER, 40), "Getting 2.2.0, 40%", None),
             (Status::Ready(NEWER), "2.2.0 is ready for the next time you open Tangle.", Some(("Restart now", Action::RestartToUpdate))),
+            (Status::Held(NEWER), "2.2.0 is here, and waits for another copy of Tangle that is being updated.", None),
             (Status::Stuck(NEWER, Stuck::ReadOnly), "2.2.0 is out, and this copy can't update itself.", get_it.clone()),
             (Status::Stuck(NEWER, Stuck::NotInApplications), "2.2.0 is out. Move Tangle to Applications to get updates.", get_it.clone()),
             (Status::GaveUp(NEWER), "2.2.0 could not be installed.", get_it),

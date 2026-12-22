@@ -113,7 +113,7 @@ impl Updater {
         if first_run {
             record.watching_since = now;
         }
-        let status = if enabled { before_a_check(&record, running) } else { Status::Off };
+        let status = if enabled { before_a_check(&record, running, &install, now) } else { Status::Off };
         let state = State { record, status, updated: None, enabled, checking: false, generation: 0 };
         let updater = Updater { dir, install, running, state: Mutex::new(state), closing: AtomicBool::new(false), repaint };
         if first_run {
@@ -190,7 +190,7 @@ impl Updater {
         state.record.last_try = clock();
         state.record.under_way = false;
         self.save(&state.record);
-        let status = after_a_failure(&state.record, self.running);
+        let status = self.after_a_failure(&state.record, clock());
         drop(state);
         self.show(generation, status);
     }
@@ -252,7 +252,11 @@ impl Updater {
         merge(&mut state.record, &before, &after, worked);
         let saved = self.save(&state.record);
         // What can still be switched to matters more than what went wrong.
-        let status = if worked { status } else { after_a_failure(&state.record, self.running) };
+        let status = match status {
+            Status::Ready(version) if state.record.is_held(&self.install.program(), ended) => Status::Held(version),
+            Status::Failed { .. } => self.after_a_failure(&state.record, ended),
+            status => status,
+        };
         drop(state);
         self.show(generation, status);
 
@@ -311,6 +315,10 @@ impl Updater {
         (self.repaint)();
     }
 
+    fn after_a_failure(&self, record: &Record, now: u64) -> Status {
+        waiting_status(record, self.running, &self.install, now).unwrap_or(Status::Failed { last_ok: record.last_ok })
+    }
+
     pub(super) fn status(&self) -> Status {
         self.lock().status.clone()
     }
@@ -324,7 +332,7 @@ impl Updater {
         if on {
             state.record.last_try = 0;
             state.record.watching_since = now;
-            state.status = before_a_check(&state.record, self.running);
+            state.status = before_a_check(&state.record, self.running, &self.install, now);
             self.save(&state.record);
         } else {
             let waiting = state.record.waiting.take();
@@ -357,7 +365,9 @@ impl Updater {
         {
             record.stuck_noted = version.to_string();
             Note::Stuck(*version, *why)
-        } else if let Some(version) = restart_wanted(record, self.running, now) {
+        } else if let Some(version) = restart_wanted(record, self.running, now)
+            && !record.is_held(&self.install.program(), now)
+        {
             record.last_note = now;
             Note::Restart(version)
         } else if !(record.stale_noted || *checking)
@@ -386,7 +396,7 @@ impl Updater {
                 state.record.last_try = 0;
             }
             state.forget();
-            if state.enabled && matches!(state.status, Status::Getting(..) | Status::Ready(_)) {
+            if state.enabled && matches!(state.status, Status::Getting(..) | Status::Ready(_) | Status::Held(_)) {
                 state.status = Status::NotYet;
             }
         }
@@ -413,13 +423,15 @@ impl Updater {
 
     /// Puts what is waiting in the place of the running version, if anything is
     /// and may be. For the end of a session, after `stop`.
-    pub(super) fn switch(&self, program: &dyn Program) {
+    pub(super) fn switch(&self, program: &dyn Program, now: u64) {
         let log = |line: &str| self.log(&format!("on quitting {}: {line}", self.running));
         let mut state = self.lock();
         let record = &mut state.record;
         let not_now = if waiting_version(record, self.running).is_none() {
             Some("nothing to switch to")
-        } else if record.attempt.is_some() {
+        } else if record.is_held(&self.install.program(), now) {
+            Some("not switching, another copy has switched and was not opened since")
+        } else if record.is_open(&self.install.program()) {
             // Another switch now would lose the way back from the last one.
             Some("not switching, the last switch is still open")
         } else if install::stuck(&self.install).is_some() {
@@ -440,7 +452,7 @@ impl Updater {
             Ok(version) => return log(&format!("not switching, {version} is installed by now")),
             Err(why) => return log(&format!("not switching, the installed one doesn't say its version: {why}")),
         }
-        let Some(waiting) = state.record.begin(&self.install.program()) else {
+        let Some(waiting) = state.record.begin(&self.install.program(), now) else {
             return log("not switching, that version failed too often");
         };
         let started = Instant::now();
@@ -482,18 +494,20 @@ pub(super) fn waiting_version(record: &Record, running: Version) -> Option<Versi
 }
 
 /// What there is to say about the version waiting, if one is.
-fn waiting_status(record: &Record, running: Version) -> Option<Status> {
+fn waiting_status(record: &Record, running: Version, install: &Install, now: u64) -> Option<Status> {
     let version = waiting_version(record, running)?;
-    Some(if record.given_up(&version.to_string()) { Status::GaveUp(version) } else { Status::Ready(version) })
+    Some(if record.given_up(&version.to_string()) {
+        Status::GaveUp(version)
+    } else if record.is_held(&install.program(), now) {
+        Status::Held(version)
+    } else {
+        Status::Ready(version)
+    })
 }
 
 /// What there is to say before a check in this session.
-fn before_a_check(record: &Record, running: Version) -> Status {
-    waiting_status(record, running).unwrap_or(Status::NotYet)
-}
-
-fn after_a_failure(record: &Record, running: Version) -> Status {
-    waiting_status(record, running).unwrap_or(Status::Failed { last_ok: record.last_ok })
+fn before_a_check(record: &Record, running: Version, install: &Install, now: u64) -> Status {
+    waiting_status(record, running, install, now).unwrap_or(Status::NotYet)
 }
 
 /// The version to ask for a restart for, at most once a day.
@@ -755,7 +769,7 @@ mod tests {
             state.record.last_note = 7;
             state.record.stuck_noted = "2.3.9".into();
             state.record.tries.insert("2.3.0".into(), 2);
-            state.record.attempt = Some(Attempt { version: "2.3.0".into(), program: folder.install().program(), old: None, starts: 1 });
+            state.record.attempt = Some(Attempt { version: "2.3.0".into(), program: folder.install().program(), old: None, starts: 1, at: NOW });
             drop(state);
             assert_eq!(updater.note(NOW), None);
             updater.lock().record.stale_noted = true;
@@ -1044,7 +1058,7 @@ mod tests {
     fn a_first_frame_after_an_update_clears_up() {
         let folder = Folder::new("clears-up");
         let mut record = Record { waiting: Some(folder.waiting("2.2.0")), last_ok: NOW, ..Record::default() };
-        record.begin(&folder.install().program());
+        record.begin(&folder.install().program(), NOW);
         (record.last_try, record.partial) = (NOW, true);
         record.save(&folder.updates()).unwrap();
         folder.put("old");
@@ -1068,7 +1082,7 @@ mod tests {
     fn a_first_frame_leaves_what_others_asked_for() {
         let folder = Folder::new("keeps-addresses");
         let install = folder.install();
-        let attempt = Attempt { version: "2.2.0".into(), program: install.program(), old: None, starts: 1 };
+        let attempt = Attempt { version: "2.2.0".into(), program: install.program(), old: None, starts: 1, at: NOW };
         let updater = folder.updater();
         updater.lock().record.attempt = Some(attempt);
         let left = handover::Asked { args: vec!["https://a.example".into()], cwd: "/".into(), at: NOW };
@@ -1082,7 +1096,7 @@ mod tests {
     #[test]
     fn a_first_frame_that_clears_up_ends_a_check_under_way() {
         let folder = Folder::new("ends-check");
-        let attempt = Attempt { version: "2.2.0".into(), program: folder.install().program(), old: None, starts: 1 };
+        let attempt = Attempt { version: "2.2.0".into(), program: folder.install().program(), old: None, starts: 1, at: NOW };
         Record { attempt: Some(attempt), last_ok: NOW, ..Record::default() }.save(&folder.updates()).unwrap();
         let updater = folder.updater();
         turn(&updater, &Fake::new("2.3.0", |release| {

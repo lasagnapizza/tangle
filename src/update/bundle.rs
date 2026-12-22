@@ -640,7 +640,7 @@ esac"#;
 
         fn launch(&self, running: Version) -> bool {
             let install = self.install();
-            settle(&self.folder.updates(), &install, running, true, &self.installed(&install, running), &|_| {})
+            settle(&self.folder.updates(), &install, running, true, &self.installed(&install, running), &|_| {}, NOW)
         }
     }
 
@@ -1063,7 +1063,7 @@ esac"#;
         let install = mac.install();
         let log = PathBuf::from(format!("{}/hdiutil.log", mac.bin));
         for enabled in [true, false] {
-            let launch = || settle(&mac.folder.updates(), &install, RUNNING, enabled, &mac.installed(&install, RUNNING), &|_| {});
+            let launch = || settle(&mac.folder.updates(), &install, RUNNING, enabled, &mac.installed(&install, RUNNING), &|_| {}, NOW);
             // Every other launch has nothing to do with it.
             assert!(!launch());
             assert!(!log.exists());

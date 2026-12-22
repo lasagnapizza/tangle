@@ -45,6 +45,9 @@ pub enum Status {
     /// How much of it has arrived, in percent.
     Getting(Version, u8),
     Ready(Version),
+    /// Downloaded, and not to be switched to yet: another copy that shares the
+    /// data folder was switched last and has not been opened since.
+    Held(Version),
     Stuck(Version, Stuck),
     /// Tried too often.
     GaveUp(Version),
@@ -174,7 +177,7 @@ pub fn at_launch(args: &[String]) -> bool {
         true
     } else {
         let enabled = store::load_state().updates;
-        switch::settle(&record::dir(), &install, running, enabled, &program, &closing)
+        switch::settle(&record::dir(), &install, running, enabled, &program, &closing, now_secs())
     };
     if !gone {
         *lock() = ours;
@@ -316,7 +319,7 @@ pub fn on_quit() {
     let asked = RESTART.swap(false, Ordering::Relaxed);
     program.restart.set(asked);
     if let Some(updater) = UPDATER.get() {
-        updater.switch(&program);
+        updater.switch(&program, now_secs());
     }
     if cfg!(not(target_os = "macos")) {
         drop(lock().take());

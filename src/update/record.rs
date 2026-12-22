@@ -23,6 +23,9 @@ const TRIES: u8 = 3;
 /// Starts without a frame before the old version comes back. One can be a
 /// crash of its own or a machine shutting down.
 const FAILED_STARTS: u8 = 2;
+/// How long the switch of one copy holds up others that share the data folder. A
+/// copy that is never opened again must not do it for good.
+const HOLDS_FOR: u64 = 7 * 24 * 60 * 60;
 /// The log is for finding out what went wrong lately, not for keeping.
 const LOG_LIMIT: usize = 64 * 1024;
 /// One line of it, so that a long one cannot push out all the rest.
@@ -49,6 +52,9 @@ pub struct Attempt {
     pub old: Option<PathBuf>,
     /// Launches of the new version that have not yet drawn a frame.
     pub starts: u8,
+    /// When it began. Not in records from before this was kept.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// A path as text, which is what nearly all are. JSON has no room for the bytes
@@ -151,15 +157,14 @@ impl Record {
 
     /// Called once, before Chromium loads, by the one Tangle that has the data
     /// folder. The caller saves the record before acting.
-    pub fn launch(&mut self, running: Version, program: &Path, enabled: bool) -> Launch {
-        // Everything waits for the copy that switched: there is room for one way
-        // back. If that copy is gone, nobody would ever end the wait.
-        if self.is_of_another(program) {
-            if self.attempt.as_ref().is_some_and(|attempt| attempt.program.exists()) {
-                return Launch::Open;
-            }
-            self.attempt = None;
+    pub fn launch(&mut self, running: Version, program: &Path, enabled: bool, now: u64) -> Launch {
+        if self.is_held(program, now) {
+            // From the future: the clock went back. The wait starts here, or it
+            // would last until the clock has caught up.
+            self.attempt.iter_mut().for_each(|attempt| attempt.at = attempt.at.min(now));
+            return Launch::Open;
         }
+        self.attempt.take_if(|attempt| is_of_another(attempt, program));
 
         self.drop_stale(running);
         if !enabled {
@@ -186,7 +191,7 @@ impl Record {
             return Launch::Open;
         }
 
-        match self.begin(program) {
+        match self.begin(program, now) {
             Some(waiting) => Launch::Switch(waiting),
             None => Launch::Open,
         }
@@ -194,14 +199,15 @@ impl Record {
 
     /// A switch starts, at a launch or on quitting. The try is counted before
     /// any file moves, so that one which dies half way is counted too.
-    pub fn begin(&mut self, program: &Path) -> Option<Waiting> {
+    pub fn begin(&mut self, program: &Path, now: u64) -> Option<Waiting> {
         let waiting = self.waiting.clone()?;
         let version = &waiting.release.version;
         if self.given_up(version) {
             return None;
         }
         *self.tries.entry(version.clone()).or_default() += 1;
-        self.attempt = Some(Attempt { version: version.clone(), program: program.into(), old: None, starts: 0 });
+        self.attempt =
+            Some(Attempt { version: version.clone(), program: program.into(), old: None, starts: 0, at: now });
         Some(waiting)
     }
 
@@ -220,7 +226,7 @@ impl Record {
     /// The first frame is drawn, so the running version works. Returns it when
     /// this was its first time.
     pub fn opened(&mut self, running: Version, program: &Path) -> Option<Version> {
-        if self.is_of_another(program) {
+        if self.attempt.as_ref().is_some_and(|attempt| is_of_another(attempt, program)) {
             return None;
         }
         self.drop_stale(running);
@@ -229,17 +235,31 @@ impl Record {
         Some(running)
     }
 
-    /// Whether the attempt was made by a copy in another place. One from a record
-    /// that didn't say yet is taken for this copy's.
-    fn is_of_another(&self, program: &Path) -> bool {
-        let of = self.attempt.as_ref().map(|attempt| attempt.program.as_path());
-        of.is_some_and(|of| of != program && !of.as_os_str().is_empty())
+    /// Whether this copy has to wait for another one that switched: there is room
+    /// for one way back. Not for one that is gone, nor for longer than a week.
+    pub fn is_held(&self, program: &Path, now: u64) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| {
+            is_of_another(attempt, program)
+                && now.saturating_sub(attempt.at) < HOLDS_FOR
+                && attempt.program.exists()
+        })
+    }
+
+    /// Whether the last switch of this copy itself has not been seen to work yet.
+    pub fn is_open(&self, program: &Path) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| !is_of_another(attempt, program))
     }
 
     /// Forgets a waiting version there is no reason to switch to.
     fn drop_stale(&mut self, running: Version) {
         self.waiting.take_if(|waiting| !waiting.release.version.parse::<Version>().is_ok_and(|v| v > running));
     }
+}
+
+/// Whether the attempt was made by a copy in another place. One from a record
+/// that didn't say yet is taken for this copy's.
+fn is_of_another(attempt: &Attempt, program: &Path) -> bool {
+    attempt.program != program && !attempt.program.as_os_str().is_empty()
 }
 
 /// Where downloads, the record and the log are kept.
@@ -300,7 +320,7 @@ mod tests {
 
     /// A record left by a switch to the running version.
     fn switched(old: Option<&str>) -> Record {
-        let attempt = Attempt { version: RUNNING.to_string(), program: here().into(), old: old.map(PathBuf::from), starts: 0 };
+        let attempt = Attempt { version: RUNNING.to_string(), program: here().into(), old: old.map(PathBuf::from), starts: 0, at: NOW };
         Record { attempt: Some(attempt), tries: BTreeMap::from([(RUNNING.to_string(), 1)]), ..holding("2.1.0") }
     }
 
@@ -336,24 +356,24 @@ mod tests {
     fn an_update_left_waiting_switches_at_launch() {
         let mut record = holding("2.2.0");
         assert_eq!(record.tries.get("2.2.0"), None);
-        assert_eq!(record.launch(RUNNING, here(), true), Launch::Switch(waiting("2.2.0")));
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Switch(waiting("2.2.0")));
         assert_eq!(record.tries.get("2.2.0"), Some(&1));
-        assert_eq!(record.attempt, Some(Attempt { version: "2.2.0".into(), program: here().into(), old: None, starts: 0 }));
+        assert_eq!(record.attempt, Some(Attempt { version: "2.2.0".into(), program: here().into(), old: None, starts: 0, at: NOW }));
     }
 
     #[test]
     fn not_when_turned_off() {
         let mut record = holding("2.2.0");
-        assert_eq!(record.launch(RUNNING, here(), false), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), false, NOW), Launch::Open);
         assert_eq!(record.waiting, None);
         assert_eq!(record.attempt, None);
 
         // Turning updates off must not strand anyone on a broken version.
         let mut record = Record { waiting: Some(waiting("2.2.0")), ..switched(Some("old")) };
-        assert_eq!(record.launch(RUNNING, here(), false), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), false, NOW), Launch::Open);
         assert_eq!(record.waiting, None);
-        assert_eq!(record.launch(RUNNING, here(), false), Launch::Open);
-        assert!(matches!(record.launch(RUNNING, here(), false), Launch::PutBack(_)));
+        assert_eq!(record.launch(RUNNING, here(), false, NOW), Launch::Open);
+        assert!(matches!(record.launch(RUNNING, here(), false, NOW), Launch::PutBack(_)));
     }
 
     #[test]
@@ -361,26 +381,26 @@ mod tests {
         // The swap keeps failing: every launch is still the old version.
         let mut record = holding("2.2.0");
         for _ in 0..3 {
-            assert!(matches!(record.launch(RUNNING, here(), true), Launch::Switch(_)));
+            assert!(matches!(record.launch(RUNNING, here(), true, NOW), Launch::Switch(_)));
         }
-        assert_eq!(record.launch(RUNNING, here(), true), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
         assert_eq!(record.attempt, None);
         assert!(record.given_up("2.2.0"));
-        assert_eq!(record.begin(here()), None);
+        assert_eq!(record.begin(here(), NOW), None);
 
         record.waiting = Some(waiting("2.3.0"));
         assert!(!record.given_up("2.3.0"));
-        assert!(matches!(record.launch(RUNNING, here(), true), Launch::Switch(_)));
+        assert!(matches!(record.launch(RUNNING, here(), true, NOW), Launch::Switch(_)));
         assert_eq!(record.tries.get("2.3.0"), Some(&1));
     }
 
     #[test]
     fn two_failed_starts_bring_the_old_one_back() {
         let mut record = switched(Some("old"));
-        assert_eq!(record.launch(RUNNING, here(), true), Launch::Open);
-        assert_eq!(record.launch(RUNNING, here(), true), Launch::Open);
-        let attempt = Attempt { version: "2.1.0".into(), program: here().into(), old: Some("old".into()), starts: 2 };
-        assert_eq!(record.launch(RUNNING, here(), true), Launch::PutBack(attempt.clone()));
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
+        let attempt = Attempt { version: "2.1.0".into(), program: here().into(), old: Some("old".into()), starts: 2, at: NOW };
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::PutBack(attempt.clone()));
         assert!(record.given_up("2.1.0"));
         // Kept until the old version is seen to run.
         assert_eq!(record.attempt, Some(attempt));
@@ -390,11 +410,11 @@ mod tests {
     #[test]
     fn a_failed_put_back_is_tried_again() {
         let mut record = switched(Some("old"));
-        record.launch(RUNNING, here(), true);
-        record.launch(RUNNING, here(), true);
-        let attempt = Attempt { version: "2.1.0".into(), program: here().into(), old: Some("old".into()), starts: 2 };
+        record.launch(RUNNING, here(), true, NOW);
+        record.launch(RUNNING, here(), true, NOW);
+        let attempt = Attempt { version: "2.1.0".into(), program: here().into(), old: Some("old".into()), starts: 2, at: NOW };
         for _ in 0..300 {
-            assert_eq!(record.launch(RUNNING, here(), true), Launch::PutBack(attempt.clone()));
+            assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::PutBack(attempt.clone()));
         }
     }
 
@@ -402,13 +422,13 @@ mod tests {
     fn the_old_version_is_left_alone_after_a_put_back() {
         let mut record = switched(Some("old"));
         for _ in 0..3 {
-            record.launch(RUNNING, here(), true);
+            record.launch(RUNNING, here(), true, NOW);
         }
-        assert_eq!(record.launch(Version(2, 0, 0), here(), true), Launch::Open);
+        assert_eq!(record.launch(Version(2, 0, 0), here(), true, NOW), Launch::Open);
         assert_eq!(record.attempt, None);
         // Downloaded again, it is still not switched to.
         record.waiting = Some(waiting("2.1.0"));
-        assert_eq!(record.launch(Version(2, 0, 0), here(), true), Launch::Open);
+        assert_eq!(record.launch(Version(2, 0, 0), here(), true, NOW), Launch::Open);
         assert_eq!(record.attempt, None);
     }
 
@@ -416,7 +436,7 @@ mod tests {
     fn no_old_copy_no_way_back() {
         let mut record = switched(None);
         for _ in 0..300 {
-            assert_eq!(record.launch(RUNNING, here(), true), Launch::Open);
+            assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
         }
         assert!(!record.given_up("2.1.0"));
     }
@@ -431,19 +451,49 @@ mod tests {
             (attempt.program, attempt.starts) = (there.clone(), starts);
             let before = json(&record);
             for running in [RUNNING, Version(2, 0, 0)] {
-                assert_eq!(record.launch(running, here(), true), Launch::Open);
+                assert_eq!(record.launch(running, here(), true, NOW), Launch::Open);
                 assert_eq!(record.opened(running, here()), None);
             }
             assert_eq!(json(&record), before);
             // Deleted since, so nobody is left to go back.
             record.attempt.as_mut().unwrap().program = there.join("gone");
-            record.launch(RUNNING, here(), true);
+            record.launch(RUNNING, here(), true, NOW);
             assert_eq!(record.attempt, None);
         }
         // Written before the program was: taken for this one's, as it was then.
         let mut record = switched(Some("old"));
         record.attempt.as_mut().unwrap().program = PathBuf::new();
         assert_eq!(record.opened(RUNNING, here()), Some(RUNNING));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_holds_nothing_up_for_years() {
+        let mut record = switched(Some("old"));
+        let attempt = record.attempt.as_mut().unwrap();
+        (attempt.program, attempt.at) = (std::env::current_exe().unwrap(), NOW + 10_000 * HOUR);
+        record.waiting = Some(waiting("2.2.0"));
+        // Its way back is not taken away at once either: the week starts here.
+        assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), true, NOW + 167 * HOUR), Launch::Open);
+        assert!(matches!(record.launch(RUNNING, here(), true, NOW + 168 * HOUR), Launch::Switch(_)));
+
+        // One from before there were dates is old.
+        let mut record = switched(Some("old"));
+        let attempt = record.attempt.as_mut().unwrap();
+        (attempt.program, attempt.at) = (std::env::current_exe().unwrap(), 0);
+        record.launch(RUNNING, here(), true, NOW);
+        assert_eq!(record.attempt, None);
+    }
+
+    /// This copy's own is another matter: it may be opened again after a year,
+    /// and then need its way back.
+    #[test]
+    fn an_attempt_of_this_copy_never_gets_too_old() {
+        let mut record = switched(Some("old"));
+        let later = NOW + 10_000 * HOUR;
+        assert_eq!(record.launch(RUNNING, here(), true, later), Launch::Open);
+        assert_eq!(record.launch(RUNNING, here(), true, later), Launch::Open);
+        assert!(matches!(record.launch(RUNNING, here(), true, later), Launch::PutBack(_)));
     }
 
     /// After a power cut, the record has to be at least as new as the program.
@@ -521,7 +571,7 @@ mod tests {
     fn a_waiting_version_that_is_not_newer_is_dropped() {
         for version in ["2.1.0", "2.0.0", "not a version"] {
             let mut record = holding(version);
-            assert_eq!(record.launch(RUNNING, here(), true), Launch::Open);
+            assert_eq!(record.launch(RUNNING, here(), true, NOW), Launch::Open);
             assert_eq!(record.waiting, None, "{version}");
         }
     }

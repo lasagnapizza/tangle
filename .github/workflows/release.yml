@@ -11,6 +11,9 @@ name: Release
 # repository has the secrets for it (docs/releasing.md says which). With the
 # certificate alone it is signed and not notarized. With neither it gets an
 # ad hoc signature, which only the Mac that built it accepts.
+#
+# A release also gets update.json and its signature, which installed copies
+# read to update themselves. A tag needs the keys for that (docs/releasing.md).
 
 on:
   push:
@@ -45,6 +48,15 @@ jobs:
           - { name: macOS, system: macos, runner: macos-15 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The draft job would find this out too, after all three builds.
+      - name: Check that there is a key to check the release with
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if ! grep -qvE '^[[:space:]]*($|#|untrusted comment:)' packaging/update-keys.txt; then
+            echo "::error::There is no public key in packaging/update-keys.txt, so no installed copy could read this release."
+            exit 1
+          fi
 
       - name: Check that the tag is the version in Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
@@ -242,12 +254,41 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For the signing script and the public keys. The job's token is not left
+      # behind for anything that runs later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tangle-browser-*
           path: dist
           merge-multiple: true
 
+      - name: Install minisign
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends minisign
+
+      # The only step that is given the key. It writes it to a file that only
+      # it can read, and removes that however it ends.
+      - name: Sign the list of what the release holds
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          UPDATE_KEY_PASSWORD: ${{ secrets.UPDATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::error::No UPDATE_KEY secret, so installed copies would not see this release."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$UPDATE_KEY" > "$key")
+          printf '%s\n' "$UPDATE_KEY_PASSWORD" |
+            UPDATE_KEY_FILE="$key" packaging/update-manifest.sh dist "${GITHUB_REF_NAME#v}"
+
+      # After the signing, so that the list and its signature are in it too.
       - name: List what each file should hash to
         run: |
           cd dist

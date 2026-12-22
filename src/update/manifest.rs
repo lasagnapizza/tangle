@@ -247,6 +247,41 @@ mod tests {
         assert_eq!(read_signed(&json), Err(Refusal::NotForThisSystem));
     }
 
+    /// A line that is no key is skipped without a word, so a slip in the file
+    /// would only show when a release can't be read.
+    #[test]
+    fn the_keys_in_the_repo_are_keys() {
+        let lines: Vec<&str> = include_str!("../../packaging/update-keys.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("untrusted comment:"))
+            .collect();
+        for line in &lines {
+            assert!(PublicKey::from_base64(line).is_ok(), "not a public key: {line}");
+        }
+        // The one in use and the spare.
+        assert!(lines.len() <= 2, "{} keys", lines.len());
+    }
+
+    /// Reads what `packaging/update-manifest.sh` wrote, as an installed copy
+    /// would. `TANGLE_TEST_MANIFEST` names the folder, and `TANGLE_UPDATE_KEYS`
+    /// has to hold the public key when this is built.
+    #[test]
+    #[ignore = "needs TANGLE_TEST_MANIFEST"]
+    fn the_scripts_list_is_read() {
+        use sha2::{Digest, Sha256};
+        let folder = std::path::PathBuf::from(std::env::var_os("TANGLE_TEST_MANIFEST").expect("TANGLE_TEST_MANIFEST"));
+        let json = std::fs::read(folder.join("update.json")).unwrap();
+        let signature = std::fs::read_to_string(folder.join("update.json.minisig")).unwrap();
+        for (system, name) in SYSTEMS {
+            let release = read(&json, &signature, &keys(), system).unwrap();
+            let file = std::fs::read(folder.join(name)).unwrap();
+            let digest: String = Sha256::digest(&file).iter().map(|byte| format!("{byte:02x}")).collect();
+            assert!(release.version.parse::<Version>().is_ok());
+            assert_eq!((release.name.as_str(), release.size, release.sha256), (name, file.len() as u64, digest));
+        }
+    }
+
     #[test]
     fn versions_compare_as_numbers() {
         let version = |s: &str| s.parse::<Version>();

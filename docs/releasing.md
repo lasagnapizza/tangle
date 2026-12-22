@@ -42,3 +42,75 @@ refuse it.
 
 To sign by hand, `packaging/macos.sh` reads `SIGN_IDENTITY`, `NOTARIZE=1` and
 the same Apple settings from the environment.
+
+## Updates
+
+Installed copies read `update.json` and `update.json.minisig` from the newest
+release. The workflow makes both and signs them, checking the signature against
+the first key in `packaging/update-keys.txt`. A tag fails without that key, or
+without the two secrets below.
+
+### The keys
+
+There are two: one in use and a spare. Make both on your own computer, outside
+the repository, with a password each:
+
+```sh
+minisign -G -p update.pub -s update.key
+minisign -G -p spare.pub -s spare.key
+```
+
+With rsign it is `rsign generate -E -p update.pub -s update.key`. Don't leave
+out `-E`, or it makes a kind of key that Tangle can't read.
+
+- Put the second line of each `.pub` file in `packaging/update-keys.txt`:
+  `update.pub` first, `spare.pub` second, and commit it.
+- Give GitHub the first secret key and its password:
+
+  ```sh
+  gh secret set UPDATE_KEY < update.key
+  gh secret set UPDATE_KEY_PASSWORD    # asks for it
+  ```
+
+- Keep both secret keys and their passwords somewhere safe and offline. The
+  spare's never goes to GitHub.
+
+The first release with keys has to be installed by hand by everyone. Copies
+from before it never look for updates.
+
+### Publishing
+
+Publishing the draft sends the release to everyone. An open copy looks once a
+day, so most have it within about a day of use, and switch to it when they next
+quit.
+
+To stop a bad release, unpublish it. A copy that has downloaded it and not yet
+switched throws it away at its next check, if the newest release left still has
+a signed list. A copy that quits before that check takes it anyway, and one
+that has switched stays on it. Those need a newer release.
+
+On Linux and a Mac, a version that doesn't start is swapped back for the one
+before. So a release must leave boards and settings readable by the version
+before it.
+
+### A lost or leaked key
+
+The spare takes over, for good:
+
+1. Make a new spare.
+2. In `packaging/update-keys.txt`, put the old spare first and the new one
+   second.
+3. Set both secrets to the old spare and its password.
+4. Release.
+
+Installed copies already accept the old spare, so they update as usual, and
+from then on know the new pair. A copy that sat out two such changes knows
+neither key and has to be installed by hand.
+
+A leaked key stays accepted by every copy until it has taken that release.
+Whoever holds it still has to get their files to those copies, through this
+repository's releases or the connection to them.
+
+If both keys are lost, make two new ones. Everyone has to install the next
+release by hand: installed copies refuse it, and after 30 days of that they
+offer the download page.

@@ -77,19 +77,28 @@ pub fn stuck(install: &Install) -> Option<Stuck> {
     // the folder that holds them. The installer writes into the program's own.
     let folder = match install {
         Install::AppImage(file) => file.parent()?,
-        Install::Mac(app) => {
-            // The disk image, and the place macOS runs a download from until it
-            // has been moved. Either may be read-only too, but moving the app is
-            // what helps, so that is what gets said.
-            if app.starts_with("/Volumes/") || app.to_string_lossy().contains("/AppTranslocation/") {
-                return Some(Stuck::NotInApplications);
-            }
-            app.parent()?
-        }
+        Install::Mac(app) => return mac_stuck(app, can_write(app.parent()?)),
         Install::Windows(folder) => folder,
         Install::ByHand => return None,
     };
     (!can_write(folder)).then_some(Stuck::ReadOnly)
+}
+
+/// `stuck` for a Mac app, given whether the folder that holds it can be written.
+fn mac_stuck(app: &Path, writable: bool) -> Option<Stuck> {
+    // macOS runs a download that has not been moved from a place of its own,
+    // where replacing it would not replace what was downloaded.
+    let translocated = app.to_string_lossy().contains("/AppTranslocation/");
+    // A disk image can't be written, unlike an external drive, which is as good
+    // a place for the app as any.
+    let disk_image = app.starts_with("/Volumes/") && !writable;
+    if translocated || disk_image {
+        // Read-only too, maybe, but moving the app is what helps, so that is
+        // what gets said.
+        Some(Stuck::NotInApplications)
+    } else {
+        (!writable).then_some(Stuck::ReadOnly)
+    }
 }
 
 /// Symlinks are followed where the paths exist, so that two names for one
@@ -267,5 +276,21 @@ mod tests {
         ] {
             assert_eq!(stuck(&Install::Mac(app.into())), Some(Stuck::NotInApplications), "{app}");
         }
+    }
+
+    /// No test can put a folder under `/Volumes`, so whether it can be written
+    /// is handed in.
+    #[test]
+    fn a_mac_app_on_an_external_drive_is_not_stuck() {
+        let external = Path::new("/Volumes/Work/Tangle Browser.app");
+        assert_eq!(mac_stuck(external, true), None);
+        assert_eq!(mac_stuck(external, false), Some(Stuck::NotInApplications));
+        let translocated = Path::new("/private/var/folders/x/T/AppTranslocation/1234/d/Tangle Browser.app");
+        for writable in [true, false] {
+            assert_eq!(mac_stuck(translocated, writable), Some(Stuck::NotInApplications));
+        }
+        let applications = Path::new("/Applications/Tangle Browser.app");
+        assert_eq!(mac_stuck(applications, true), None);
+        assert_eq!(mac_stuck(applications, false), Some(Stuck::ReadOnly));
     }
 }

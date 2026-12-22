@@ -18,6 +18,7 @@ use crate::store::now_secs;
 use install::{Install, Stuck, Surroundings};
 use manifest::{Refusal, Release, Version};
 use record::{Record, Waiting};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -29,7 +30,7 @@ const WAKE: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
 /// How long an update waits for Tangle to be closed before anyone is asked to.
 const PATIENCE: u64 = 2 * DAY;
-/// Checks failing for this long are worth a note.
+/// No check having worked for this long is worth a note.
 const STALE: u64 = 30 * DAY;
 
 /// Where things stand, for Settings to say.
@@ -47,7 +48,8 @@ pub enum Status {
     Stuck(Version, Stuck),
     /// Tried too often.
     GaveUp(Version),
-    /// The last check did not work. `last_ok` is when one did.
+    /// The last check did not work and nothing is waiting. `last_ok` is when one
+    /// did, 0 if none ever has.
     Failed { last_ok: u64 },
 }
 
@@ -90,7 +92,7 @@ pub fn status() -> Status {
 /// minute.
 pub fn set_enabled(on: bool) {
     if let Some(updater) = UPDATER.get() {
-        updater.set_enabled(on);
+        updater.set_enabled(on, now_secs());
     }
 }
 
@@ -236,10 +238,9 @@ impl Updater {
         repaint: Box<dyn Fn() + Send + Sync>,
     ) -> Updater {
         let mut record = Record::load(&dir);
-        let first_run = record.last_ok == 0;
+        let first_run = record.watching_since == 0;
         if first_run {
-            // Nothing has failed yet, so the month before a note starts here.
-            record.last_ok = now;
+            record.watching_since = now;
         }
         let status = if enabled { before_a_check(&record, running) } else { Status::Off };
         let state = State { record, status, updated: None, enabled, closing: false, generation: 0 };
@@ -280,7 +281,7 @@ impl Updater {
             let generation = if testing { self.listening() } else { self.due(now_secs()) };
             if let Some(generation) = generation {
                 let source = Releases { base, keys: keys.clone(), updater: self, generation };
-                self.turn(generation, &source, &now_secs);
+                self.turn_or_log(generation, &source, &now_secs);
             }
         }
     }
@@ -300,6 +301,27 @@ impl Updater {
         self.lock().generation == generation
     }
 
+    /// `turn`, with a panic in it taken for a check that failed. Otherwise the
+    /// thread would be gone, and Settings would say "Getting 2.3.0, 40%" for good.
+    fn turn_or_log(&self, generation: u64, source: &dyn Source, clock: &dyn Fn() -> u64) {
+        // Safe to go on after: the lock is recovered, and a check works on a copy.
+        let turned = catch_unwind(AssertUnwindSafe(|| self.turn(generation, source, clock)));
+        let Err(panic) = turned else { return };
+        let why = panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied());
+        self.log(&format!("a check broke off: {}", why.unwrap_or("no reason given")));
+
+        let mut state = self.lock();
+        if state.generation != generation {
+            return;
+        }
+        // Or it would be due again in a minute, and break off again.
+        state.record.last_try = clock();
+        self.save(&state.record);
+        let status = after_a_failure(&state.record, self.running);
+        drop(state);
+        self.show(generation, status);
+    }
+
     /// One check, with everything that follows from it.
     fn turn(&self, generation: u64, source: &dyn Source, clock: &dyn Fn() -> u64) {
         let before = {
@@ -312,9 +334,18 @@ impl Updater {
         let mut after = before.clone();
         let watched = Watched { updater: self, source, generation };
         let status = check(&mut after, &self.install, self.running, clock(), &watched);
-        // A download can take hours, and the wait before the next try starts
-        // when it ends.
-        after.last_try = clock();
+        let worked = !matches!(status, Status::Failed { .. });
+        // A download can take hours, and every wait starts when it ends.
+        let ended = clock();
+        after.last_try = ended;
+        if worked {
+            after.last_ok = ended;
+        }
+        if let Some(waiting) = &mut after.waiting
+            && before.waiting.as_ref() != Some(waiting)
+        {
+            waiting.since = ended;
+        }
         match &status {
             Status::Stuck(version, why) => self.log(&format!("{version} is out, this copy can't be replaced: {why:?}")),
             Status::GaveUp(version) => self.log(&format!("{version} is out, and failed too often to try again")),
@@ -335,8 +366,10 @@ impl Updater {
             }
             return;
         }
-        merge(&mut state.record, &before, &after, !matches!(status, Status::Failed { .. }));
+        merge(&mut state.record, &before, &after, worked);
         let saved = self.save(&state.record);
+        // What can still be switched to matters more than what went wrong.
+        let status = if worked { status } else { after_a_failure(&state.record, self.running) };
         drop(state);
         self.show(generation, status);
 
@@ -363,9 +396,13 @@ impl Updater {
             return Err("stopped".into());
         }
         state.record.partial = true;
-        state.record.waiting.take_if(|waiting| !stays_until(waiting, release));
+        let dropped = state.record.waiting.take_if(|waiting| !stays_until(waiting, release));
         if !self.save(&state.record) {
             return Err("the record could not be saved".into());
+        }
+        // At once: nothing knows of it any more if this check is cut short.
+        if let Some(dropped) = dropped {
+            remove(&dropped.file);
         }
         drop(state);
         self.show(generation, Status::Getting(version, 0));
@@ -395,7 +432,7 @@ impl Updater {
         self.lock().status.clone()
     }
 
-    fn set_enabled(&self, on: bool) {
+    fn set_enabled(&self, on: bool, now: u64) {
         let mut state = self.lock();
         if state.enabled == on {
             return;
@@ -403,6 +440,7 @@ impl Updater {
         state.enabled = on;
         if on {
             state.record.last_try = 0;
+            state.record.watching_since = now;
             state.status = before_a_check(&state.record, self.running);
             self.save(&state.record);
         } else {
@@ -439,9 +477,11 @@ impl Updater {
         } else if let Some(version) = restart_wanted(record, self.running, now) {
             record.last_note = now;
             Note::Restart(version)
-        } else if !record.stale_noted && record.last_try.saturating_sub(record.last_ok) >= STALE {
-            // From the last check that failed and not from now: a Tangle that
-            // was closed for a month has not failed at anything.
+        } else if !record.stale_noted
+            && record.last_try.saturating_sub(record.last_ok.max(record.watching_since)) >= STALE
+        {
+            // Up to the last check that failed and not to now: a Tangle that was
+            // closed for a month has not failed at anything.
             record.stale_noted = true;
             Note::Stale
         } else {
@@ -577,13 +617,19 @@ fn waiting_version(record: &Record, running: Version) -> Option<Version> {
     record.waiting.as_ref()?.release.version.parse().ok().filter(|version| *version > running)
 }
 
+/// What there is to say about the version waiting, if one is.
+fn waiting_status(record: &Record, running: Version) -> Option<Status> {
+    let version = waiting_version(record, running)?;
+    Some(if record.given_up(&version.to_string()) { Status::GaveUp(version) } else { Status::Ready(version) })
+}
+
 /// What there is to say before a check in this session.
 fn before_a_check(record: &Record, running: Version) -> Status {
-    match waiting_version(record, running) {
-        Some(version) if record.given_up(&version.to_string()) => Status::GaveUp(version),
-        Some(version) => Status::Ready(version),
-        None => Status::NotYet,
-    }
+    waiting_status(record, running).unwrap_or(Status::NotYet)
+}
+
+fn after_a_failure(record: &Record, running: Version) -> Status {
+    waiting_status(record, running).unwrap_or(Status::Failed { last_ok: record.last_ok })
 }
 
 /// The version to ask for a restart for, at most once a day.
@@ -856,10 +902,76 @@ mod tests {
         let folder = Folder::new("keeps");
         let updater = folder.holding("2.3.0");
         turn(&updater, &Fake::new("2.4.0", |_| Err("cut off".into())));
-        assert_eq!(updater.status(), Status::Failed { last_ok: NOW - HOUR });
+        // It can still be switched to, which matters more than what failed.
+        assert_eq!(updater.status(), Status::Ready(NEWER));
+        assert_eq!(folder.saved().last_ok, NOW - HOUR);
         assert_eq!(folder.saved().waiting.unwrap().release.version, "2.3.0");
         assert!(folder.updates().join("2.3.0").exists());
         assert!(folder.log().contains("cut off"), "{}", folder.log());
+    }
+
+    #[test]
+    fn a_failed_check_does_not_hide_the_one_waiting() {
+        let folder = Folder::new("not-hidden");
+        let updater = folder.holding("2.3.0");
+        updater.lock().record.stale_noted = true;
+        turn(&updater, &Fake::unreachable());
+        assert_eq!(updater.status(), Status::Ready(NEWER));
+        let saved = folder.saved();
+        assert_eq!((saved.last_ok, saved.last_try, saved.stale_noted), (NOW - HOUR, NOW, true));
+
+        updater.lock().record.waiting = None;
+        turn(&updater, &Fake::unreachable());
+        assert_eq!(updater.status(), Status::Failed { last_ok: NOW - HOUR });
+    }
+
+    #[test]
+    fn turning_off_leaves_nothing_of_a_dropped_one() {
+        let folder = Folder::new("dropped-then-off");
+        let updater = folder.holding("2.4.0");
+        turn(&updater, &Fake::new("2.3.0", |_| {
+            assert!(!folder.updates().join("2.4.0").exists());
+            updater.set_enabled(false, NOW);
+            Err("stopped".into())
+        }));
+        assert_eq!(folder.names(), ["log.txt", "record.json"]);
+    }
+
+    #[test]
+    fn times_count_from_the_end_of_a_check() {
+        let folder = Folder::new("times");
+        let updater = folder.updater();
+        let clock = Cell::new(NOW);
+        updater.turn(0, &Fake::good(&folder, "2.3.0"), &|| clock.replace(NOW + 2 * HOUR));
+        let end = NOW + 2 * HOUR;
+        let saved = folder.saved();
+        assert_eq!((saved.last_ok, saved.last_try, saved.waiting.unwrap().since), (end, end, end));
+
+        // One that was waiting already has been waiting since then.
+        turn(&updater, &Fake::good(&folder, "2.3.0"));
+        assert_eq!(folder.saved().waiting.unwrap().since, end);
+    }
+
+    #[test]
+    fn a_check_that_panics_is_a_failed_one() {
+        let folder = Folder::new("panicking-check");
+        let updater = folder.updater();
+        let source = Fake::new("2.3.0", |release| {
+            updater.progress(0, release, 80);
+            panic!("on purpose");
+        });
+        updater.turn_or_log(0, &source, &|| NOW);
+        assert_eq!(updater.status(), Status::Failed { last_ok: 0 });
+        assert!(folder.log().contains("on purpose"), "{}", folder.log());
+        // Not again in a minute.
+        assert_eq!(folder.saved().last_try, NOW);
+        assert_eq!(updater.due(NOW + 60), None);
+
+        // The next one works as if nothing had happened.
+        updater.turn_or_log(0, &Fake::good(&folder, "2.3.0"), &|| NOW);
+        assert_eq!(updater.status(), Status::Ready(NEWER));
+        updater.turn_or_log(0, &Fake::new("2.4.0", |_| panic!("on purpose")), &|| NOW);
+        assert_eq!(updater.status(), Status::Ready(NEWER));
     }
 
     #[test]
@@ -897,7 +1009,7 @@ mod tests {
 
         turn(&updater, &Fake::good(&folder, "2.2.0"));
         assert!(folder.updates().join("2.3.0").exists());
-        updater.set_enabled(false);
+        updater.set_enabled(false, NOW);
         assert!(folder.updates().join("2.3.0").exists());
         assert!(folder.log().contains("could not save"), "{}", folder.log());
     }
@@ -931,6 +1043,7 @@ mod tests {
         let folder = Folder::new("window-change");
         let updater = folder.holding("2.3.0");
         updater.lock().record.last_ok = NOW - 31 * DAY;
+        updater.lock().record.watching_since = 0;
         updater.lock().record.last_try = NOW - HOUR;
         let source = Fake::new("2.4.0", |_| {
             // Not held while the outside is asked, or the window would stop.
@@ -975,12 +1088,12 @@ mod tests {
                 let generation = updater.lock().generation;
                 assert!(updater.listens_to(generation));
                 folder.put("2.4.0-app.part");
-                updater.set_enabled(false);
+                updater.set_enabled(false, NOW);
                 assert_eq!(updater.status(), Status::Off);
                 assert_eq!(folder.names(), ["log.txt", "record.json"]);
                 assert!(!updater.listens_to(generation));
                 if back_on {
-                    updater.set_enabled(true);
+                    updater.set_enabled(true, NOW);
                 }
                 folder.put("2.4.0-app.part");
                 Ok(folder.put(&release.version))
@@ -1005,7 +1118,7 @@ mod tests {
         let updater = Updater::new(folder.updates(), folder.install(), RUNNING, false, NOW, Box::new(|| {}));
         assert_eq!(updater.status(), Status::Off);
         assert_eq!(updater.due(NOW), None);
-        updater.set_enabled(true);
+        updater.set_enabled(true, NOW);
         assert_eq!(updater.status(), Status::NotYet);
         assert!(updater.due(NOW).is_some());
     }
@@ -1076,8 +1189,11 @@ mod tests {
     fn before_any_check() {
         let folder = Folder::new("before");
         assert_eq!(folder.updater().status(), Status::NotYet);
-        // The month before a note counts from the first launch.
-        assert_eq!(folder.saved().last_ok, NOW);
+        // The month before a note counts from the first launch, which is not a
+        // check that worked.
+        assert_eq!((folder.saved().last_ok, folder.saved().watching_since), (0, NOW));
+        turn(&folder.updater(), &Fake::unreachable());
+        assert_eq!(folder.saved().last_ok, 0);
         assert_eq!(folder.holding("2.3.0").status(), Status::Ready(NEWER));
         // Left over from the switch to the running version.
         assert_eq!(folder.holding("2.2.0").status(), Status::NotYet);
@@ -1116,7 +1232,7 @@ mod tests {
 
         let failed_after = |days: u64| {
             let mut state = updater.lock();
-            state.record.last_try = state.record.last_ok + days * DAY;
+            state.record.last_try = NOW + days * DAY;
         };
         failed_after(29);
         assert_eq!(updater.note(NOW + 30 * DAY), None);
@@ -1133,12 +1249,41 @@ mod tests {
     #[test]
     fn not_opened_for_a_month_is_not_stale() {
         let folder = Folder::new("not-opened");
-        let record = Record { last_ok: NOW - 40 * DAY, last_try: NOW - 40 * DAY, ..Record::default() };
+        let long_ago = NOW - 40 * DAY;
+        let record = Record { last_ok: long_ago, last_try: long_ago, watching_since: long_ago, ..Record::default() };
         record.save(&folder.updates()).unwrap();
         let updater = folder.updater();
         assert_eq!(updater.note(NOW), None);
         turn(&updater, &Fake::unreachable());
         assert_eq!(updater.note(NOW), Some(Note::Stale));
+    }
+
+    #[test]
+    fn stale_counts_from_the_first_run_when_nothing_ever_worked() {
+        let folder = Folder::new("never-worked");
+        let updater = folder.updater();
+        for (days, note) in [(0, None), (29, None), (30, Some(Note::Stale))] {
+            updater.turn(0, &Fake::unreachable(), &|| NOW + days * DAY);
+            assert_eq!(updater.note(NOW + days * DAY), note, "{days}");
+        }
+    }
+
+    #[test]
+    fn off_for_a_month_is_not_stale() {
+        let folder = Folder::new("off-for-a-month");
+        let updater = folder.updater();
+        turn(&updater, &Fake::good(&folder, "2.2.0"));
+        updater.set_enabled(false, NOW);
+        let back = NOW + 40 * DAY;
+        updater.set_enabled(true, back);
+        assert_eq!(folder.saved().watching_since, back);
+        for (days, note) in [(0, None), (29, None), (30, Some(Note::Stale))] {
+            let now = back + days * DAY;
+            updater.turn(updater.listening().unwrap(), &Fake::unreachable(), &|| now);
+            // The last time it worked stays what it was.
+            assert_eq!(updater.status(), Status::Failed { last_ok: NOW });
+            assert_eq!(updater.note(now), note, "{days}");
+        }
     }
 
     #[test]
@@ -1250,7 +1395,7 @@ mod tests {
         let key = pair.pk.to_base64();
         let mut source = Releases { base: &base, keys: vec![], updater: &updater, generation: 0 };
         turn(&updater, &source);
-        assert_eq!(updater.status(), Status::Failed { last_ok: NOW });
+        assert_eq!(updater.status(), Status::Failed { last_ok: 0 });
 
         source.keys = vec![&key];
         turn(&updater, &source);

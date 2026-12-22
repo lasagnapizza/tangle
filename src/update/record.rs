@@ -55,7 +55,12 @@ pub struct Attempt {
 #[serde(default)]
 pub struct Record {
     pub last_try: u64,
+    /// When a check last worked, 0 if none ever has.
     pub last_ok: u64,
+    /// Since when this copy has been looking: its first run, or the last time
+    /// updates were turned on. Not having heard of a release for a month only
+    /// means something from here on.
+    pub watching_since: u64,
     pub waiting: Option<Waiting>,
     pub attempt: Option<Attempt>,
     /// Switches begun, by version.

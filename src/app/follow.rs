@@ -39,6 +39,11 @@ fn reading_size(n: &Node, room: Vec2) -> Vec2 {
 impl Tangle {
     // ---- reading mode ---------------------------------------------------
 
+    /// Whether a page fills the window, or is on its way to.
+    pub(super) fn reads(&self, id: u64) -> bool {
+        self.expanded == Some(id)
+    }
+
     /// A card's rect in reading mode: the window's size at 100%, centered where the card sits.
     fn big_rect(&self, n: &Node) -> Rect {
         let room = (self.canvas.size() - Vec2::splat(READING_MARGIN * 2.0)).max(vec2(320.0, 240.0));

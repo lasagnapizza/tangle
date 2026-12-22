@@ -221,6 +221,12 @@ impl Node {
         Rect::from_min_max(f.min + vec2(0.0, self.header_now()), f.max)
     }
 
+    /// The size the page is laid out at: the one its card is on its way to, so
+    /// that growing and shrinking lay it out once and not at every step.
+    fn page_size(&self, reading: bool) -> Vec2 {
+        if reading { self.big.size() - vec2(0.0, READING_HEADER) } else { self.size }
+    }
+
     fn browser(&self) -> Option<cef::Browser> {
         self.page.as_ref().and_then(|p| p.try_borrow().ok()?.browser.clone())
     }
@@ -959,6 +965,17 @@ mod tests {
         assert_eq!(n.content().min.y - n.full().min.y, READING_HEADER);
         // Where it rests on the board stays as it was.
         assert_eq!(n.rest().height(), 720.0 + HEADER);
+    }
+
+    #[test]
+    fn a_page_is_laid_out_for_where_its_card_is_going() {
+        let mut n = Node::new(1, Kind::Page, pos2(100.0, 100.0), vec2(1024.0, 720.0));
+        n.big = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0));
+        for grow in [0.0, 0.3, 1.0] {
+            n.grow = grow;
+            assert_eq!(n.page_size(true), vec2(1600.0, 900.0 - READING_HEADER));
+            assert_eq!(n.page_size(false), vec2(1024.0, 720.0));
+        }
     }
 
     #[test]

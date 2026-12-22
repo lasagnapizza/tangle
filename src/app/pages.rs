@@ -249,6 +249,7 @@ impl Tangle {
             .collect();
         for i in 0..self.nodes.len() {
             let screen = self.rect_w2s(self.nodes[i].full());
+            let reading = self.reads(self.nodes[i].id);
             let visible = screen.intersects(view);
             let node = &mut self.nodes[i];
             if visible {
@@ -267,8 +268,7 @@ impl Tangle {
                     host.was_hidden(1);
                     node.hidden = true;
                 }
-                // The page is as big as its card is shown: this follows reading mode growing and shrinking.
-                let want = node.content().size();
+                let want = node.page_size(reading);
                 let want = (want.x.round().max(1.0) as i32, want.y.round().max(1.0) as i32);
                 let resized = node
                     .page
@@ -317,9 +317,10 @@ impl Tangle {
     /// picture until the page has loaded.
     pub(super) fn wake(&mut self, id: u64, dsf: f32) {
         let branch_all = self.branch_all;
+        let reading = self.reads(id);
         let Some(node) = self.node_mut(id) else { return };
         node.dsf = dsf;
-        let size = node.content().size();
+        let size = node.page_size(reading);
         node.page = Some(browser::open(
             &node.url,
             (size.x.round() as i32, size.y.round() as i32),

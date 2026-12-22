@@ -1034,7 +1034,7 @@ esac"#;
             fn latest(&self) -> Result<Release, String> {
                 Ok(release("2.3.0"))
             }
-            fn fetch(&self, _: &Release) -> Result<PathBuf, String> {
+            fn fetch(&self, _: &Release) -> Result<PathBuf, crate::update::fetch::Miss> {
                 Ok(self.mac.image(|top| make(&top.join(NAME), NEWER)))
             }
             fn prepare(&self, _: &Release, dmg: PathBuf) -> Result<PathBuf, String> {

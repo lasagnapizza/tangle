@@ -2,6 +2,7 @@
 //! checks, and the files that belong to them.
 
 use super::check::{RELEASES, Releases, Source, check, stays_until};
+use super::fetch::Miss;
 use super::install::{self, Install};
 use super::manifest::{Release, Version};
 use super::record::{self, Record};
@@ -41,7 +42,7 @@ impl Source for Watched<'_> {
         latest
     }
 
-    fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
+    fn fetch(&self, release: &Release) -> Result<PathBuf, Miss> {
         self.updater.getting(self.generation, release)?;
         self.updater.log(&format!("getting {}", release.version));
         let file = self.source.fetch(release);
@@ -69,6 +70,9 @@ struct State {
     /// The version that was just updated to, until the person has been told.
     updated: Option<Version>,
     enabled: bool,
+    /// A check is being made by this process. It is neither one that worked nor
+    /// one that failed yet.
+    checking: bool,
     /// Goes up when what has been downloaded is let go of. A check that began
     /// under another number no longer counts.
     generation: u64,
@@ -110,7 +114,7 @@ impl Updater {
             record.watching_since = now;
         }
         let status = if enabled { before_a_check(&record, running) } else { Status::Off };
-        let state = State { record, status, updated: None, enabled, generation: 0 };
+        let state = State { record, status, updated: None, enabled, checking: false, generation: 0 };
         let updater = Updater { dir, install, running, state: Mutex::new(state), closing: AtomicBool::new(false), repaint };
         if first_run {
             updater.save(&updater.lock().record);
@@ -178,11 +182,13 @@ impl Updater {
         self.log(&format!("a check broke off: {}", why.unwrap_or("no reason given")));
 
         let mut state = self.lock();
+        state.checking = false;
         if state.generation != generation {
             return;
         }
         // Or it would be due again in a minute, and break off again.
         state.record.last_try = clock();
+        state.record.under_way = false;
         self.save(&state.record);
         let status = after_a_failure(&state.record, self.running);
         drop(state);
@@ -192,10 +198,16 @@ impl Updater {
     /// One check, with everything that follows from it.
     pub(super) fn turn(&self, generation: u64, source: &dyn Source, clock: &dyn Fn() -> u64) {
         let before = {
-            let state = self.lock();
+            let mut state = self.lock();
             if state.generation != generation {
                 return;
             }
+            // On disk now, since whoever has Tangle open for a minute at a time
+            // may never see one end.
+            state.checking = true;
+            state.record.last_try = clock();
+            state.record.under_way = true;
+            self.save(&state.record);
             state.record.clone()
         };
         let mut after = before.clone();
@@ -219,7 +231,11 @@ impl Updater {
             _ => {}
         }
 
+        // Nothing to go on with, so nothing to be back for in an hour.
+        after.partial &= has_part(&self.dir);
+
         let mut state = self.lock();
+        state.checking = false;
         if state.generation != generation {
             let closing = self.closing.load(Ordering::Relaxed);
             drop(state);
@@ -335,7 +351,7 @@ impl Updater {
             return Some(Note::Updated(version));
         }
 
-        let State { record, status, .. } = &mut *state;
+        let State { record, status, checking, .. } = &mut *state;
         let note = if let Status::Stuck(version, why) = status
             && record.stuck_noted != version.to_string()
         {
@@ -344,7 +360,7 @@ impl Updater {
         } else if let Some(version) = restart_wanted(record, self.running, now) {
             record.last_note = now;
             Note::Restart(version)
-        } else if !record.stale_noted
+        } else if !(record.stale_noted || *checking)
             && record.last_try.saturating_sub(record.last_ok.max(record.watching_since)) >= STALE
         {
             // Up to the last check that failed and not to now: a Tangle that was
@@ -443,6 +459,7 @@ impl Updater {
 /// meantime. `before` is the record the check started from.
 fn merge(shared: &mut Record, before: &Record, after: &Record, worked: bool) {
     shared.last_try = after.last_try;
+    shared.under_way = after.under_way;
     shared.last_ok = after.last_ok;
     shared.waiting = after.waiting.clone();
     shared.partial = after.partial;
@@ -494,8 +511,16 @@ pub(super) fn remove(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
+fn is_part(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "part")
+}
+
+fn has_part(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| is_part(&entry.path()))
+}
+
 fn remove_parts(dir: &Path) {
-    remove_where(dir, |path| path.extension().is_some_and(|e| e == "part"));
+    remove_where(dir, is_part);
 }
 
 /// Empties the folder but for what is kept between updates, and what another
@@ -512,7 +537,7 @@ pub(super) fn clear_leftovers(dir: &Path, record: &Record) {
     remove_where(dir, |path| {
         let kept = ["record.json", "log.txt"].iter().any(|name| path.ends_with(name));
         let waiting = record.waiting.as_ref().is_some_and(|waiting| waiting.file.file_name() == path.file_name());
-        let unfinished = record.partial && path.extension().is_some_and(|e| e == "part");
+        let unfinished = record.partial && is_part(path);
         !kept && !waiting && !unfinished && !handover::is_left(path)
     });
 }
@@ -698,7 +723,8 @@ mod tests {
         let updater = folder.updater();
         let source = Fake::new("2.3.0", |_| {
             let saved = folder.saved();
-            assert_eq!((saved.partial, saved.last_try), (true, 0));
+            assert_eq!((saved.partial, saved.last_try, saved.under_way), (true, NOW, true));
+            folder.put("2.3.0-app.part");
             Err("cut off".into())
         });
         // It took two hours to fail, and the hour counts from there.
@@ -707,7 +733,7 @@ mod tests {
         updater.turn(generation, &source, &|| clock.replace(NOW + 2 * HOUR));
 
         let saved = folder.saved();
-        assert_eq!((saved.partial, saved.last_try), (true, NOW + 2 * HOUR));
+        assert_eq!((saved.partial, saved.last_try, saved.under_way), (true, NOW + 2 * HOUR, false));
         assert_eq!(updater.due(NOW + 2 * HOUR + 60), None);
         assert!(updater.due(NOW + 3 * HOUR).is_some());
 
@@ -731,7 +757,8 @@ mod tests {
             state.record.tries.insert("2.3.0".into(), 2);
             state.record.attempt = Some(Attempt { version: "2.3.0".into(), program: folder.install().program(), old: None, starts: 1 });
             drop(state);
-            assert_eq!(updater.note(NOW), Some(Note::Stale));
+            assert_eq!(updater.note(NOW), None);
+            updater.lock().record.stale_noted = true;
             Err("cut off".into())
         });
         turn(&updater, &source);
@@ -830,11 +857,36 @@ mod tests {
         });
         turn(&updater, &source);
         let saved = folder.saved();
-        // No `last_try`, so the next launch goes on with it.
-        assert_eq!((saved.partial, saved.last_try), (true, 0));
+        // The next launch goes on with it, without waiting for the hour.
+        assert!(saved.partial && saved.due(NOW + 60));
         assert_eq!(saved.waiting.unwrap().release.version, "2.3.0");
         assert_eq!(folder.names(), ["2.3.0", "2.4.0-app.part", "log.txt", "record.json"]);
         assert_eq!(updater.due(NOW), None);
+    }
+
+    /// Somebody who only ever has Tangle open for a minute may never see a check
+    /// end. That has to become the note after a month as well.
+    #[test]
+    fn a_check_that_never_ends_is_one_that_failed() {
+        let folder = Folder::new("never-ends");
+        let last = NOW - 29 * DAY;
+        let record = Record { last_ok: last, last_try: last, watching_since: last, ..Record::default() };
+        record.save(&folder.updates()).unwrap();
+        for day in 0..2 {
+            let updater = folder.updater();
+            let now = NOW + day * DAY;
+            assert_eq!(updater.note(now), None);
+            assert!(updater.due(now).is_some());
+            let source = Fake::new("2.3.0", |_| {
+                assert_eq!(folder.saved().last_try, now);
+                // It may still work, so nobody is told that it can't.
+                assert_eq!(updater.note(now), None);
+                updater.stop();
+                Err("stopped".into())
+            });
+            updater.turn(0, &source, &|| now);
+        }
+        assert_eq!(folder.updater().note(NOW + 2 * DAY), Some(Note::Stale));
     }
 
     #[test]

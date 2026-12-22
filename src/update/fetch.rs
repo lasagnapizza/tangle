@@ -31,6 +31,29 @@ struct Pace {
 }
 /// 3 KB a second, over three minutes.
 const PACE: Pace = Pace { quiet: Duration::from_secs(60), least: 3 * 1024 * 180, stretch: Duration::from_secs(180) };
+/// Why there is no file.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Miss {
+    /// The line, the disk or the server. Another time it may work.
+    Later(String),
+    /// It arrived, and it is no good. Getting it again and again would cost
+    /// people their line for nothing.
+    Wrong(String),
+}
+
+impl From<String> for Miss {
+    fn from(why: String) -> Miss {
+        Miss::Later(why)
+    }
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Miss::Later(why) | Miss::Wrong(why)) = self;
+        f.write_str(why)
+    }
+}
+
 const NOT_SIGNED: &str = "the file is not the one that was signed";
 
 /// The list of a release at `url`, and its signature beside it.
@@ -67,7 +90,7 @@ pub fn file(
     dir: &Path,
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Miss> {
     fetch(url, release, dir, progress, go_on, &PACE)
 }
 
@@ -80,7 +103,7 @@ fn fetch(
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
     pace: &Pace,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Miss> {
     let whole = dir.join(format!("{}-{}", release.version, release.name));
     let part = dir.join(format!("{}-{}.part", release.version, release.name));
     std::fs::create_dir_all(dir).map_err(disk)?;
@@ -98,7 +121,7 @@ fn fetch(
         Ok(found) => found.len(),
         // Taking any other trouble for "nothing yet" would start over on top of it.
         Err(error) if error.kind() == ErrorKind::NotFound => 0,
-        Err(error) => return Err(disk(error)),
+        Err(error) => return Err(disk(error).into()),
     };
     if have > release.size {
         std::fs::remove_file(&part).map_err(disk)?;
@@ -112,7 +135,7 @@ fn fetch(
 
     if !check(&part, release)? {
         let _ = std::fs::remove_file(&part);
-        return Err(NOT_SIGNED.into());
+        return Err(Miss::Wrong(NOT_SIGNED.into()));
     }
     // On disk before it gets the name that says it is whole. Windows only
     // flushes a file opened for writing.
@@ -132,9 +155,10 @@ fn download(
     progress: &dyn Fn(u64),
     go_on: &dyn Fn() -> bool,
     pace: &Pace,
-) -> Result<(), String> {
+) -> Result<(), Miss> {
+    let later = |why: &str| Err(Miss::Later(why.into()));
     if !go_on() {
-        return Err("stopped".into());
+        return later("stopped");
     }
 
     let mut response = get(url, have, pace.quiet, None)?;
@@ -158,17 +182,17 @@ fn download(
         }
         206 => match content_range(response.headers()) {
             Some((start, total)) if start == have => total,
-            _ => return Err("the server sent another part of the file".into()),
+            _ => return later("the server sent another part of the file"),
         },
-        _ => return Err(format!("the server answered {}", response.status())),
+        _ => return later(&format!("the server answered {}", response.status())),
     };
     // A network's sign-in page answers 200 as if it were the file.
     let kind = header_text(response.headers(), header::CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
     if kind.starts_with("text/html") {
-        return Err("got a web page instead of the file".into());
+        return later("got a web page instead of the file");
     }
     if total.is_some_and(|total: u64| total != release.size) {
-        return Err("the server has a file of another size".into());
+        return later("the server has a file of another size");
     }
 
     let mut file = OpenOptions::new()
@@ -185,11 +209,11 @@ fn download(
     let mut stretch = (Instant::now(), have);
     loop {
         if !go_on() {
-            return Err("stopped".into());
+            return later("stopped");
         }
         if stretch.0.elapsed() >= pace.stretch {
             if have - stretch.1 < pace.least {
-                return Err("too slow to go on now".into());
+                return later("too slow to go on now");
             }
             stretch = (Instant::now(), have);
         }
@@ -201,7 +225,7 @@ fn download(
             // Whatever this is, it is not the file. Nobody can tell which part of
             // it is wrong, so what came in earlier goes too.
             let _ = std::fs::remove_file(part);
-            return Err("the server sent more than the file".into());
+            return Err(Miss::Wrong("the server sent more than the file".into()));
         }
         file.write_all(&buffer[..n]).map_err(disk)?;
         have += n as u64;
@@ -211,7 +235,7 @@ fn download(
         }
     }
     if have < release.size {
-        return Err("cut off before the end".into());
+        return later("cut off before the end");
     }
     Ok(())
 }
@@ -407,7 +431,7 @@ mod tests {
         send(stream, status, &headers, &rest[..rest.len().min(limit)]);
     }
 
-    fn fetch_from(server: &Server, folder: &Folder) -> Result<PathBuf, String> {
+    fn fetch_from(server: &Server, folder: &Folder) -> Result<PathBuf, Miss> {
         file(&server.url, &release(), &folder.0, &|_| {}, &|| true)
     }
 
@@ -493,7 +517,9 @@ mod tests {
             let server = serve(move |_, stream| send(stream, "200 OK", &headers, &bytes));
             let folder = Folder::new(name);
 
-            assert!(fetch_from(&server, &folder).is_err(), "{name}");
+            // Only what arrived in full is known to be wrong and not the line's fault.
+            let miss = fetch_from(&server, &folder).unwrap_err();
+            assert_eq!(matches!(miss, Miss::Wrong(_)), name == "changed", "{name}: {miss}");
             assert_eq!(folder.names(), [""; 0], "{name}");
         }
     }
@@ -719,7 +745,7 @@ mod tests {
         let pace = Pace { least: 100, stretch: Duration::from_millis(400), ..PACE };
         let began = Instant::now();
         let why = fetch(&server.url, &release(), &folder.0, &|_| {}, &|| true, &pace).unwrap_err();
-        assert!(why.contains("slow"), "{why}");
+        assert!(matches!(&why, Miss::Later(why) if why.contains("slow")), "{why}");
         assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
         // What came is as good as any, and the next try goes on from there.
         let kept = std::fs::read(folder.part()).unwrap().len();

@@ -7,6 +7,7 @@ use super::install::{self, Install};
 use super::manifest::{self, Refusal, Release, Version};
 use super::record::{Record, Waiting};
 use super::updater::Updater;
+use super::fetch::Miss;
 use super::{Status, fetch};
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -27,7 +28,7 @@ pub(super) trait Source {
     /// The newest release, its signature checked.
     fn latest(&self) -> Result<Release, String>;
     /// Downloads it.
-    fn fetch(&self, release: &Release) -> Result<PathBuf, String>;
+    fn fetch(&self, release: &Release) -> Result<PathBuf, Miss>;
     /// Makes what was downloaded ready to be switched to, and sees that it runs
     /// on this system.
     fn prepare(&self, release: &Release, file: PathBuf) -> Result<PathBuf, String>;
@@ -54,7 +55,7 @@ impl Source for Releases<'_> {
         })
     }
 
-    fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
+    fn fetch(&self, release: &Release) -> Result<PathBuf, Miss> {
         // By version and not `latest`, which can move on in the meantime.
         let url = format!("{}/download/v{}/{}", self.base, release.version, release.name);
         let progress = |bytes| self.updater.progress(self.generation, release, bytes);
@@ -239,6 +240,7 @@ fn read_aside(output: Option<impl Read + Send + 'static>) -> Receiver<String> {
 pub(super) fn check(record: &mut Record, install: &Install, running: Version, now: u64, source: &dyn Source) -> Status {
     let found = look(record, install, running, now, source);
     record.last_try = now;
+    record.under_way = false;
     match found {
         Ok(status) => {
             record.last_ok = now;
@@ -284,10 +286,11 @@ fn look(
     }
     record.waiting.take_if(|waiting| !stays_until(waiting, &release));
     record.partial = true;
-    let file = source.fetch(&release)?;
-    let file = match source.prepare(&release, file) {
+    let ready = source.fetch(&release).and_then(|file| source.prepare(&release, file).map_err(Miss::Wrong));
+    let file = match ready {
         Ok(file) => file,
-        Err(why) => {
+        Err(Miss::Later(why)) => return Err(why),
+        Err(Miss::Wrong(why)) => {
             // As much a try as a switch that failed, so that it ends some time.
             let tries = record.tries.entry(release.version.clone()).or_default();
             *tries = tries.saturating_add(1);
@@ -425,9 +428,9 @@ pub(super) mod tests {
             self.latest.clone()
         }
 
-        fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
+        fn fetch(&self, release: &Release) -> Result<PathBuf, Miss> {
             self.fetched.set(self.fetched.get() + 1);
-            (self.fetch)(release)
+            (self.fetch)(release).map_err(Miss::Later)
         }
 
         fn prepare(&self, _release: &Release, file: PathBuf) -> Result<PathBuf, String> {
@@ -596,9 +599,11 @@ pub(super) mod tests {
 
     // The real source, against a server on this machine.
 
-    #[test]
-    fn a_signed_release_is_found_and_fetched() {
-        const BODY: &[u8] = b"#!/bin/sh\necho 2.3.0\n";
+    const BODY: &[u8] = b"#!/bin/sh\necho 2.3.0\n";
+
+    /// Serves a signed release of 2.3.0 whose file is `BODY`, but gives out
+    /// `file`. Returns the address and the key.
+    fn publish(file: &'static [u8]) -> (String, String) {
         const SHA: &str = "4288c6f6d05e32ebdfdc0f6abefcc4921e34999b8ac4c41420d972f8bfeb29cc";
         let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
         let list = format!(
@@ -619,17 +624,21 @@ pub(super) mod tests {
                 let (status, body) = match head.split(' ').nth(1).unwrap() {
                     "/latest/download/update.json" => ("200 OK", list.as_bytes()),
                     "/latest/download/update.json.minisig" => ("200 OK", signature.as_bytes()),
-                    "/download/v2.3.0/app" => ("200 OK", BODY),
+                    "/download/v2.3.0/app" => ("200 OK", file),
                     _ => ("404 Not Found", &b""[..]),
                 };
                 let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
                 let _ = stream.write_all(body);
             }
         });
+        (base, pair.pk.to_base64())
+    }
 
+    #[test]
+    fn a_signed_release_is_found_and_fetched() {
+        let (base, key) = publish(BODY);
         let folder = Folder::new("real");
         let updater = folder.updater();
-        let key = pair.pk.to_base64();
         let mut source = Releases { base: &base, keys: vec![], updater: &updater, generation: 0 };
         updater.turn(0, &source, &|| NOW);
         assert_eq!(updater.status(), Status::Failed { last_ok: 0 });
@@ -644,5 +653,25 @@ pub(super) mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o755);
         }
+    }
+
+    #[test]
+    fn a_file_with_the_wrong_bytes_ends_in_giving_up() {
+        // As long as the right one, or it would be turned down unread.
+        let (base, key) = publish(b"#!/bin/sh\necho 6.6.6\n");
+        let folder = Folder::new("wrong-bytes");
+        let updater = folder.updater();
+        let source = Releases { base: &base, keys: vec![&key], updater: &updater, generation: 0 };
+        for tries in 1..=3 {
+            updater.turn(0, &source, &|| NOW);
+            let saved = folder.saved();
+            // Nothing is there to go on with, so it is not all fetched again in an hour.
+            assert_eq!((saved.tries.get("2.3.0"), saved.partial), (Some(&tries), false));
+            assert!(!saved.due(NOW + 2 * HOUR) && saved.due(NOW + 24 * HOUR));
+            assert_eq!(folder.names(), ["log.txt", "record.json"]);
+        }
+        assert_eq!(updater.status(), Status::GaveUp(NEWER));
+        updater.turn(0, &source, &|| NOW);
+        assert_eq!(folder.log().matches("getting 2.3.0").count(), 3, "{}", folder.log());
     }
 }

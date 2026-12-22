@@ -88,7 +88,11 @@ mod any_path {
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    /// When a check last began or ended.
     pub last_try: u64,
+    /// One began and has not ended. After a launch, that is one cut short by
+    /// quitting, to be made again without waiting for tomorrow.
+    pub under_way: bool,
     /// When a check last worked, 0 if none ever has.
     pub last_ok: u64,
     /// Since when this copy has been looking: its first run, or the last time
@@ -138,7 +142,7 @@ impl Record {
     /// was moved, and waiting for it to catch up could take years.
     pub fn due(&self, now: u64) -> bool {
         let wait = if self.partial { RESUME_AFTER } else { CHECK_EVERY };
-        self.last_try == 0 || self.last_try > now || now.saturating_sub(self.last_try) >= wait
+        self.under_way || self.last_try == 0 || self.last_try > now || now.saturating_sub(self.last_try) >= wait
     }
 
     pub fn given_up(&self, version: &str) -> bool {

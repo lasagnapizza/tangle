@@ -38,7 +38,8 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # A release starts from nothing, and then Apple can take its time.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +114,10 @@ jobs:
 
       # CEF is Chromium as a library: a few hundred megabytes that the build
       # downloads into CEF_PATH. It only changes with the cef crate.
+      #
+      # Runs started by hand keep it and the compiled crates for each other. A
+      # release takes nothing from an earlier run: whatever had got into that
+      # would be signed with the rest.
       - name: Decide where CEF goes
         id: cef
         run: |
@@ -123,12 +128,14 @@ jobs:
 
       - name: Bring back CEF from an earlier run
         id: cef-cache
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/cef
           key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
 
       - name: Bring back compiled crates from an earlier run
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
@@ -166,7 +173,9 @@ jobs:
           fi
 
       - name: Keep CEF for later runs
-        if: always() && steps.cef-cache.outputs.cache-hit != 'true' && steps.cef-ready.outputs.unpacked == 'true'
+        if: >-
+          always() && !startsWith(github.ref, 'refs/tags/v')
+          && steps.cef-cache.outputs.cache-hit != 'true' && steps.cef-ready.outputs.unpacked == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/cef
@@ -392,8 +401,9 @@ jobs:
           echo "CEF_PATH=$home/.local/share/cef" >> "$GITHUB_ENV"
           echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
-      # CEF and the compiled crates are what `build` kept. Neither is saved from
-      # here, so nothing from this job gets into what is released.
+      # CEF and the compiled crates are what a `build` that was run by hand kept,
+      # if there was one. Neither is saved from here, and nothing that is made
+      # here is released.
       - name: Bring back CEF from an earlier run
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

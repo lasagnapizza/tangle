@@ -862,6 +862,10 @@ wrap_browser_process_handler! {
             let cwd = std::path::PathBuf::from(cef_str(current_directory));
             let args: Vec<String> = list.into_iter().collect();
             post_launch(&args, &cwd);
+            // One that had to wait for a switch left its addresses in a file.
+            for asked in crate::update::left_to_open() {
+                post_launch(&asked.args, &asked.cwd);
+            }
             1
         }
     }

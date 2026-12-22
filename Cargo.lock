@@ -3175,6 +3175,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "libc",
  "minisign",
  "minisign-verify",
  "serde",

@@ -1,6 +1,3 @@
-// Nothing calls this yet: the allow goes away once main.rs uses the module.
-#![allow(dead_code)]
-
 //! Looking for a newer version once a day, and having it ready for the next
 //! launch without anybody waiting for it.
 //!
@@ -11,18 +8,23 @@
 
 mod check;
 pub mod fetch;
+mod handover;
 pub mod install;
 pub mod manifest;
 pub mod record;
+mod switch;
 mod updater;
 
 pub use check::RELEASES;
 
-use crate::store::now_secs;
+use crate::store::{self, now_secs};
+use handover::{Asked, Lock, Place, Word};
 use install::{Install, Stuck, Surroundings};
 use manifest::Version;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 use updater::Updater;
 
 /// Where things stand, for Settings to say.
@@ -60,6 +62,126 @@ static UPDATER: OnceLock<Updater> = OnceLock::new();
 /// Whether Tangle opens again once it has closed.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
+/// Held by the one Tangle that may move files and look for updates.
+static LOCK: Mutex<Option<Lock>> = Mutex::new(None);
+
+/// How long a launch waits for a Tangle that is closing. Copying two versions
+/// to a slow disk takes a while.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn lock() -> MutexGuard<'static, Option<Lock>> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock_file() -> PathBuf {
+    store::data_dir().join("running.lock")
+}
+
+/// Before Chromium loads. Finishes what the last session could not: a switch
+/// that was still waiting, or the way back from a version that doesn't start.
+/// True: another copy is taking over with these arguments, so stop here.
+pub fn at_launch(args: &[String]) -> bool {
+    let install = install::which(&Surroundings::now());
+    let by_hand = install == Install::ByHand;
+    let running = Version::running();
+    let log = |line: &str| {
+        if !by_hand {
+            record::log(&format!("at launch of {running}: {line}"));
+        }
+    };
+    let (ours, late) = match handover::take(&lock_file(), PATIENCE) {
+        Ok(Place::Ours(ours)) => (Some(ours), false),
+        Ok(Place::Late(ours)) => (ours, true),
+        Ok(Place::Taken) => {
+            log("another Tangle is open");
+            return false;
+        }
+        Err(error) => {
+            log(&format!("no updates, the data folder can't be locked: {error}"));
+            return false;
+        }
+    };
+    let closing = |on| {
+        if let Some(ours) = &ours {
+            ours.say(if on { Word::Closing } else { Word::Opening });
+        }
+    };
+    if by_hand {
+        closing(false);
+        *lock() = ours;
+        return false;
+    }
+
+    let gone = if late {
+        // This is the version from before a switch, if there was one. Opening it
+        // now would put it beside the new one, so whatever is installed opens.
+        // If a window is open by then, that one passes this on to it.
+        log("waited for a Tangle that was closing");
+        true
+    } else {
+        let swap = |new: &Path, keep_old: Option<&Path>| switch::replace(&install, new, keep_old);
+        let enabled = store::load_state().updates;
+        switch::settle(&record::dir(), &install, running, enabled, &swap, &closing)
+    };
+    if !gone {
+        *lock() = ours;
+        return false;
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let asked = Asked { args: args.to_vec(), cwd, at: now_secs() };
+    if let Err(error) = handover::leave(&record::dir(), asked.clone()) {
+        log(&format!("could not pass on what to open: {error}"));
+    }
+    drop(ours);
+    match switch::open_again(&install) {
+        Ok(()) => {
+            log("opened what is installed now");
+            true
+        }
+        // An old Tangle is better than none. The record still has the switch,
+        // and the next launch goes on from there.
+        Err(error) => {
+            log(&format!("opening this one instead: {error}"));
+            handover::take_back(&record::dir(), &asked);
+            hold_lock();
+            false
+        }
+    }
+}
+
+/// Takes the lock if this process doesn't have it and nobody else does by now.
+/// Whether this process has it.
+fn hold_lock() -> bool {
+    let mut lock = lock();
+    if lock.is_none()
+        && let Ok(Place::Ours(ours)) = handover::take(&lock_file(), Duration::ZERO)
+    {
+        *lock = Some(ours);
+    }
+    lock.is_some()
+}
+
+fn say(word: Word) {
+    if let Some(lock) = &*lock() {
+        lock.say(word);
+    }
+}
+
+/// Chromium is up, so a Tangle that is started from here on reaches this one.
+pub fn is_open() {
+    say(Word::Open);
+}
+
+/// What launches that stopped in favour of another were asked to open. For the
+/// one with the window: when it opens, and when a later launch reaches it.
+pub fn left_to_open() -> Vec<Asked> {
+    if install::which(&Surroundings::now()) == Install::ByHand {
+        return Vec::new();
+    }
+    handover::collect(&record::dir(), now_secs())
+}
+
 /// Starts looking for updates, if this copy can do anything with one. Only one
 /// Tangle to a data folder may call this: two would write over each other.
 pub fn start(ctx: egui::Context, enabled: bool) {
@@ -68,6 +190,12 @@ pub fn start(ctx: egui::Context, enabled: bool) {
     if install == Install::ByHand || keys.is_empty() || UPDATER.get().is_some() {
         return;
     }
+    // The Tangle that had it at launch can have closed since.
+    if !hold_lock() {
+        record::log("not looking for updates, another Tangle has the data folder");
+        return;
+    }
+    is_open();
     let repaint = Box::new(move || ctx.request_repaint());
     let updater = Updater::new(record::dir(), install, Version::running(), enabled, now_secs(), repaint);
     let updater = UPDATER.get_or_init(|| updater);
@@ -108,11 +236,32 @@ pub fn restart_after_quit() {
     RESTART.store(true, Ordering::Relaxed);
 }
 
-/// Tangle is closing. From here on the thread leaves the record and the files
-/// alone, so that they can be used for a switch.
+/// The window is gone. From here on the thread leaves the record and the files
+/// alone, so that they can be used for a switch, and a Tangle that is started
+/// waits until this one has ended.
 pub fn stop() {
     if let Some(updater) = UPDATER.get() {
         updater.stop();
+    }
+    say(Word::Closing);
+}
+
+/// The last thing Tangle does, once everything is saved and Chromium has let go
+/// of its profile: a new Tangle would otherwise hand itself over to this one.
+pub fn on_quit() {
+    stop();
+    let install = install::which(&Surroundings::now());
+    if let Some(updater) = UPDATER.get() {
+        updater.switch(&|new, keep_old| switch::replace(&install, new, keep_old));
+    }
+    drop(lock().take());
+    // Whatever became of the switch: the person asked for a Tangle.
+    if RESTART.load(Ordering::Relaxed) {
+        let running = Version::running();
+        record::log(&match switch::open_again(&install) {
+            Ok(()) => format!("on quitting {running}: opened Tangle again"),
+            Err(error) => format!("on quitting {running}: could not open Tangle again: {error}"),
+        });
     }
 }
 

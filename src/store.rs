@@ -7,6 +7,8 @@
 //! <data>/thumbs/<id>/<node>.png   (a frozen page's at full size)
 //! <data>/favicons/<host>.png
 //! <data>/profile/              Chromium's profile (cookies, logins)
+//! <data>/updates/              a downloaded update, its record and its log
+//! <data>/running.lock          held by the Tangle that is open
 //! ```
 
 use serde::{Deserialize, Serialize};

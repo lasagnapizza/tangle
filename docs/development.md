@@ -41,6 +41,9 @@ build knows, and a copy that is updated by hand still doesn't look. With
 `TANGLE_UPDATE_RESTART=1` as well, Tangle restarts by itself as soon as an
 update is ready. On its own that one does nothing.
 
+`packaging/update-test.sh <old> <new>` lets one packaged build update itself to
+another on a screen of its own. Its first lines say how to build the two.
+
 The Mac and Windows code can be type-checked from Linux:
 
 ```sh

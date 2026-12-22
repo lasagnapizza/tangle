@@ -9,6 +9,13 @@ use super::record::{Record, Waiting};
 use super::updater::Updater;
 use super::{Status, fetch};
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::{
+    io::Read,
+    path::Path,
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
 
 pub const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
 
@@ -16,8 +23,11 @@ pub const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
 pub(super) trait Source {
     /// The newest release, its signature checked.
     fn latest(&self) -> Result<Release, String>;
-    /// Downloads it and makes it ready to be switched to.
+    /// Downloads it.
     fn fetch(&self, release: &Release) -> Result<PathBuf, String>;
+    /// Makes what was downloaded ready to be switched to, and sees that it runs
+    /// on this system.
+    fn prepare(&self, release: &Release, file: PathBuf) -> Result<PathBuf, String>;
 }
 
 /// The releases on GitHub, or on a server laid out like it.
@@ -48,19 +58,101 @@ impl Source for Releases<'_> {
         let url = format!("{}/download/v{}/{}", self.base, release.version, release.name);
         let progress = |bytes| self.updater.progress(self.generation, release, bytes);
         let go_on = || self.updater.listens_to(self.generation);
-        prepare(fetch::file(&url, release, &self.updater.dir, &progress, &go_on)?)
+        fetch::file(&url, release, &self.updater.dir, &progress, &go_on)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare(&self, release: &Release, file: PathBuf) -> Result<PathBuf, String> {
+        let go_on = || self.updater.listens_to(self.generation);
+        let tried = make_runnable(&file).and_then(|()| try_out(&file, &release.version, TRIAL, &go_on));
+        if let Err(why) = tried {
+            // Back to a finished download that nothing has looked at. The next
+            // try then needs no server, and it goes when the others like it go.
+            let mut part = file.clone().into_os_string();
+            part.push(".part");
+            let _ = std::fs::rename(&file, part);
+            return Err(why);
+        }
+        Ok(file)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn prepare(&self, _release: &Release, file: PathBuf) -> Result<PathBuf, String> {
+        Ok(file)
     }
 }
 
-/// Turns a downloaded file into what gets switched to.
-fn prepare(file: PathBuf) -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("could not make it a program: {e}"))?;
+/// How long a new version may take to say its version. It has to load all of
+/// Chromium's library for it, on a machine that may be busy.
+#[cfg(target_os = "linux")]
+const TRIAL: Duration = Duration::from_secs(60);
+
+#[cfg(target_os = "linux")]
+fn make_runnable(file: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("could not make it a program: {e}"))
+}
+
+/// Starts the new version once, only to say its version. A system too old for
+/// it shows here, while the working copy is still in place.
+#[cfg(target_os = "linux")]
+fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let mut command = super::switch::appimage(file);
+    // Or AppImageLauncher would ask what to do with a new AppImage.
+    command.arg("--version").env("APPIMAGELAUNCHER_DISABLE", "1");
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A group of its own, to be stopped together with what it starts.
+    let mut child = super::switch::spawn(command.process_group(0)).map_err(|e| format!("it does not start: {e}"))?;
+    let said = child.stdout.take().map(read_aside);
+    let complained = child.stderr.take().map(read_aside);
+
+    let started = Instant::now();
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if !go_on() => break Err("stopped".into()),
+            Ok(None) if started.elapsed() >= limit => {
+                break Err(format!("no answer to --version in {} s", limit.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => break Err(format!("it can't be waited for: {e}")),
+        }
+    };
+    let status = match ended {
+        Ok(status) => status,
+        Err(why) => {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            return Err(why);
+        }
+    };
+
+    // Not for ever: an AppImage's mount can hold on to the other end.
+    let text = |output: Option<Receiver<String>>| {
+        output.and_then(|output| output.recv_timeout(Duration::from_secs(5)).ok()).unwrap_or_default()
+    };
+    let said = text(said);
+    if status.success() && said.lines().any(|line| line.trim() == version) {
+        return Ok(());
     }
-    Ok(file)
+    let words = format!("{said} {}", text(complained)).split_whitespace().collect::<Vec<_>>().join(" ");
+    Err(format!("--version ended with {status} and not with {version}: {words}"))
+}
+
+/// Reads what a program writes, so that it never waits for room to write more.
+#[cfg(target_os = "linux")]
+fn read_aside(output: impl std::io::Read + Send + 'static) -> Receiver<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::take(output, 16 * 1024).read_to_end(&mut bytes);
+        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    receiver
 }
 
 /// Looks for a newer version and gets it. Only the record is changed: a file
@@ -115,6 +207,20 @@ fn look(
     record.waiting.take_if(|waiting| !stays_until(waiting, &release));
     record.partial = true;
     let file = source.fetch(&release)?;
+    let file = match source.prepare(&release, file) {
+        Ok(file) => file,
+        Err(why) => {
+            // As much a try as a switch that failed, so that it ends some time.
+            let tries = record.tries.entry(release.version.clone()).or_default();
+            *tries = tries.saturating_add(1);
+            if !record.given_up(&release.version) {
+                return Err(why);
+            }
+            record.waiting = None;
+            record.partial = false;
+            return Ok(Status::GaveUp(version));
+        }
+    };
     record.partial = false;
     record.waiting = Some(Waiting { release, file, since: now });
     Ok(Status::Ready(version))
@@ -215,12 +321,14 @@ pub(super) mod tests {
     pub struct Fake<'a> {
         latest: Result<Release, String>,
         fetch: Fetch<'a>,
+        /// What the trial run says.
+        pub runs: Result<(), String>,
         pub fetched: Cell<u32>,
     }
 
     impl<'a> Fake<'a> {
         pub fn new(version: &str, fetch: impl Fn(&Release) -> Result<PathBuf, String> + 'a) -> Self {
-            Fake { latest: Ok(release(version)), fetch: Box::new(fetch), fetched: Cell::new(0) }
+            Fake { latest: Ok(release(version)), fetch: Box::new(fetch), runs: Ok(()), fetched: Cell::new(0) }
         }
 
         /// A release whose download works.
@@ -241,6 +349,10 @@ pub(super) mod tests {
         fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
             self.fetched.set(self.fetched.get() + 1);
             (self.fetch)(release)
+        }
+
+        fn prepare(&self, _release: &Release, file: PathBuf) -> Result<PathBuf, String> {
+            self.runs.clone().map(|()| file)
         }
     }
 
@@ -321,12 +433,73 @@ pub(super) mod tests {
         assert_eq!(record.waiting.unwrap().release.size, 300);
     }
 
+    #[test]
+    fn one_that_does_not_run_here_is_given_up_after_three_tries() {
+        let folder = Folder::new("does-not-run");
+        let source = Fake { runs: Err("too old a system".into()), ..Fake::good(&folder, "2.3.0") };
+        let mut record = Record::default();
+        for tries in 1..3 {
+            assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Failed { last_ok: 0 });
+            assert_eq!((record.tries.get("2.3.0"), &record.waiting), (Some(&tries), &None));
+        }
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::GaveUp(NEWER));
+        assert_eq!((record.waiting.clone(), record.partial), (None, false));
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::GaveUp(NEWER));
+        assert_eq!(source.fetched.get(), 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_script(name: &str, body: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+        let folder = Folder::new(name);
+        let file = folder.put("app");
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        make_runnable(&file).unwrap();
+        try_out(&file, "2.3.0", limit, go_on)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trial_run_has_to_say_its_version() {
+        let limit = Duration::from_secs(20);
+        let run = |body| try_script("trial", body, limit, &|| true);
+        assert_eq!(run("[ \"$*\" = --version ] && echo noise && echo 2.3.0"), Ok(()));
+        assert_eq!(run("[ \"$APPIMAGELAUNCHER_DISABLE\" = 1 ] && echo 2.3.0"), Ok(()));
+        assert!(run("echo 2.3.01").unwrap_err().contains("2.3.01"));
+        assert!(run("echo 2.3.0; echo no such library >&2; exit 1").unwrap_err().contains("no such library"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trial_run_that_hangs_is_stopped_with_what_it_started() {
+        let folder = Folder::new("hangs");
+        let pid = folder.updates().join("pid");
+        let body = format!("sleep 300 & echo $! > '{}'; wait", pid.display());
+        let gone = || {
+            let pid = std::fs::read_to_string(&pid).unwrap();
+            // A killed one can be a zombie for a moment.
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+                stat.is_empty() || stat.contains(") Z ")
+            })
+        };
+        let why = try_script("hangs-1", &body, Duration::from_secs(1), &|| true).unwrap_err();
+        assert!(why.contains("no answer"), "{why}");
+        assert!(gone());
+        // Tangle is closed in the middle of it.
+        std::fs::remove_file(&pid).unwrap();
+        let started = std::time::Instant::now();
+        let go_on = || !pid.exists() || std::fs::read_to_string(&pid).unwrap().is_empty();
+        assert_eq!(try_script("hangs-2", &body, Duration::from_secs(60), &go_on), Err("stopped".into()));
+        assert!(started.elapsed() < Duration::from_secs(20) && gone());
+    }
+
     // The real source, against a server on this machine.
 
     #[test]
     fn a_signed_release_is_found_and_fetched() {
-        const BODY: &[u8] = b"the new program";
-        const SHA: &str = "cb7fbcc757ef13dcbd37dbfbf0a4e0aface09c74da509a7169b18d9a25d97208";
+        const BODY: &[u8] = b"#!/bin/sh\necho 2.3.0\n";
+        const SHA: &str = "4288c6f6d05e32ebdfdc0f6abefcc4921e34999b8ac4c41420d972f8bfeb29cc";
         let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
         let list = format!(
             r#"{{"version":"2.3.0","files":{{"{}":{{"name":"app","size":{},"sha256":"{SHA}"}}}}}}"#,

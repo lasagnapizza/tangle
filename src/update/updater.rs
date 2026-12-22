@@ -2,15 +2,16 @@
 //! checks, and the files that belong to them.
 
 use super::check::{RELEASES, Releases, Source, check, stays_until};
-use super::install::Install;
+use super::install::{self, Install};
 use super::manifest::{Release, Version};
 use super::record::{self, Record};
+use super::switch::{self, Swap};
 use super::{Note, Status};
 use crate::store::now_secs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the thread looks at the clock. The first look is this long after
 /// the launch, which has better things to do with the line.
@@ -46,6 +47,15 @@ impl Source for Watched<'_> {
         self.updater.log(&match &file {
             Ok(_) => format!("downloaded {}", release.version),
             Err(why) => format!("could not get {}: {why}", release.version),
+        });
+        file
+    }
+
+    fn prepare(&self, release: &Release, file: PathBuf) -> Result<PathBuf, String> {
+        let file = self.source.prepare(release, file);
+        self.updater.log(&match &file {
+            Ok(_) => format!("{} is ready", release.version),
+            Err(why) => format!("{} does not run here: {why}", release.version),
         });
         file
     }
@@ -379,6 +389,39 @@ impl Updater {
         state.closing = true;
         state.generation += 1;
     }
+
+    /// Puts what is waiting in the place of the running version, if anything is
+    /// and may be. For the end of a session, after `stop`.
+    pub(super) fn switch(&self, swap: &Swap) {
+        let log = |line: &str| self.log(&format!("on quitting {}: {line}", self.running));
+        let mut state = self.lock();
+        let record = &mut state.record;
+        let not_now = if waiting_version(record, self.running).is_none() {
+            Some("nothing to switch to")
+        } else if record.attempt.is_some() {
+            // Another switch now would lose the way back from the last one.
+            Some("not switching, the last switch is still open")
+        } else if install::stuck(&self.install).is_some() {
+            Some("not switching, this copy can't be replaced")
+        } else {
+            None
+        };
+        if let Some(why) = not_now {
+            return log(why);
+        }
+        if !state.enabled {
+            return log("not switching, updates are off");
+        }
+        let Some(waiting) = state.record.begin() else {
+            return log("not switching, that version failed too often");
+        };
+        let started = Instant::now();
+        let version = &waiting.release.version;
+        log(&match switch::switch(&self.dir, &mut state.record, &waiting, swap) {
+            Ok(()) => format!("switched to {version} in {} ms", started.elapsed().as_millis()),
+            Err(why) => format!("could not switch to {version}: {why}"),
+        });
+    }
 }
 
 /// Copies what a check decided into the record the window has been using in the
@@ -432,7 +475,7 @@ fn restart_wanted(record: &Record, running: Version, now: u64) -> Option<Version
 
 /// Deletes a file, or a Mac app, which is a folder. One that can't be deleted
 /// takes up room and does no other harm.
-fn remove(path: &Path) {
+pub(super) fn remove(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 

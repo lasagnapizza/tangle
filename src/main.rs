@@ -32,6 +32,22 @@ fn main() -> ExitCode {
         };
     }
 
+    // An update is asked for its version before it is trusted to start, and
+    // Chromium starts its other processes from this program. Neither is a
+    // launch: no data folder, no lock.
+    let version_only = argv.get(1).map(String::as_str) == Some("--version");
+    if !version_only && !argv.iter().any(|a| a.starts_with("--type=")) {
+        if update::at_launch(argv.get(1..).unwrap_or_default()) {
+            return ExitCode::SUCCESS;
+        }
+        // For packaging/update-test.sh: a version that never draws a frame. It
+        // is fixed when building, and never set for a release.
+        if option_env!("TANGLE_TEST_BROKEN").is_some() {
+            eprintln!("tangle: built to fail");
+            return ExitCode::FAILURE;
+        }
+    }
+
     // On macOS Chromium is a framework inside the app bundle, loaded by hand.
     #[cfg(target_os = "macos")]
     let _chromium = {
@@ -49,6 +65,12 @@ fn main() -> ExitCode {
         }
         loader
     };
+
+    // Only here, where Chromium's library is known to load on this system.
+    if version_only {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
 
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 
@@ -108,6 +130,12 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // This process opens the window, so what others were asked for comes here.
+    update::is_open();
+    for asked in update::left_to_open() {
+        browser::post_launch(&asked.args, &asked.cwd);
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Tangle Browser")
         .with_app_id("tangle")
@@ -137,12 +165,17 @@ fn main() -> ExitCode {
         Box::new(|cc| Ok(Box::new(app::Tangle::new(cc)))),
     );
 
+    update::stop();
     // Give the browsers closed in on_exit a moment to finish before shutdown.
     for _ in 0..40 {
         do_message_loop_work();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cef::shutdown();
+    // On a Mac, Cmd+Q ends the program inside on_exit, so it can't be here.
+    if cfg!(not(target_os = "macos")) {
+        update::on_quit();
+    }
 
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -130,17 +130,19 @@ main() {
   want="$(cef_wanted "$target")"
   if [ ! -f "$CEF_PATH/libcef.so" ] || [ "$(cef_found "$CEF_PATH")" != "$want" ]; then
     fetch=yes
+    # --force deletes the folder it is given, whatever is in it. So only one that
+    # says which archive it came from, as every folder filled by it does. Chromium
+    # that somebody built takes hours to build again.
+    if [ -d "$CEF_PATH" ] && [ -n "$(ls -A "$CEF_PATH")" ] && [ -z "$(cef_found "$CEF_PATH")" ]; then
+      stop "$newest needs Chromium (CEF $want), which goes in $CEF_PATH." \
+        "What is in that folder did not come from export-cef-dir, so it won't be replaced. Nothing was changed." \
+        "Set CEF_PATH to a folder that is empty or not there yet, and run ./update.sh again."
+    fi
     # Looked for before anything moves.
     command -v export-cef-dir >/dev/null ||
       stop "$newest needs Chromium fetched first, and export-cef-dir is not installed. Nothing was changed." \
         "Install it with: cargo install export-cef-dir" \
         "Then run ./update.sh again."
-    # --force deletes the folder it is given, whatever is in it.
-    if [ -d "$CEF_PATH" ] && [ ! -f "$CEF_PATH/libcef.so" ] && [ ! -f "$CEF_PATH/archive.json" ] &&
-      [ -n "$(ls -A "$CEF_PATH")" ]; then
-      stop "$CEF_PATH has other things in it and no Chromium, so it won't be replaced. Nothing was changed." \
-        "Set CEF_PATH to a folder for Chromium alone."
-    fi
   fi
 
   printf '%s\n%s\n' "$target" "$back" >"$mark"
@@ -154,7 +156,7 @@ main() {
     [ -z "$back" ] || echo "You were on ${back##* }. To go back there: $back"
   }
   unfinished() {
-    printf '%s\n' "$@" "The source is on $newest. To carry on, run:" "  $again" >&2
+    printf '%s\n' "$@" "The source is on $newest. To try again, run:" "  $again" >&2
     way_back >&2
     exit 1
   }
@@ -164,7 +166,7 @@ main() {
     export-cef-dir --force --version "$want" "$CEF_PATH" ||
       unfinished "Fetching Chromium failed. Nothing installed was touched."
   fi
-  ./install.sh "$@" || unfinished "./install.sh failed. Running it again finishes the install."
+  ./install.sh "$@" || unfinished "./install.sh failed. What it says above is why."
   rm -f "$mark"
   echo "Updated to $newest."
   way_back

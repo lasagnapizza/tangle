@@ -68,8 +68,8 @@ out `-E`, or it makes a kind of key that Tangle can't read.
 - Give GitHub the first secret key and its password:
 
   ```sh
-  gh secret set UPDATE_KEY < update.key
-  gh secret set UPDATE_KEY_PASSWORD    # asks for it
+  gh secret set UPDATE_KEY --repo lasagnapizza/tangle < update.key
+  gh secret set UPDATE_KEY_PASSWORD --repo lasagnapizza/tangle    # asks for it
   ```
 
 - Keep both secret keys and their passwords somewhere safe and offline. The
@@ -84,10 +84,16 @@ Publishing the draft sends the release to everyone. An open copy looks once a
 day, so most have it within about a day of use, and switch to it when they next
 quit.
 
-To stop a bad release, unpublish it. A copy that has downloaded it and not yet
-switched throws it away at its next check, if the newest release left still has
-a signed list. A copy that quits before that check takes it anyway, and one
-that has switched stays on it. Those need a newer release.
+To stop a bad release, unpublish it, which makes it a draft again:
+
+```sh
+gh release edit v1.2.3 --draft
+```
+
+A copy that has downloaded it and not yet switched throws it away at its next
+check, if the newest release left still has a signed list. A copy that quits
+before that check takes it anyway, and one that has switched stays on it. Those
+need a newer release.
 
 On Linux and a Mac, a version that doesn't start is swapped back for the one
 before. So a release must leave boards and settings readable by the version
@@ -95,7 +101,7 @@ before it.
 
 ### A lost or leaked key
 
-The spare takes over, for good:
+If it is the key in use, the spare takes over, for good:
 
 1. Make a new spare.
 2. In `packaging/update-keys.txt`, put the old spare first and the new one
@@ -103,13 +109,20 @@ The spare takes over, for good:
 3. Set both secrets to the old spare and its password.
 4. Release.
 
-Installed copies already accept the old spare, so they update as usual, and
-from then on know the new pair. A copy that sat out two such changes knows
-neither key and has to be installed by hand.
+If it is the spare:
 
-A leaked key stays accepted by every copy until it has taken that release.
-Whoever holds it still has to get their files to those copies, through this
-repository's releases or the connection to them.
+1. Make a new spare.
+2. In `packaging/update-keys.txt`, put it in place of the second line.
+3. Release, with the secrets as they are.
+
+Either way, installed copies accept that release, because it is signed with a
+key they know, and from then on they know the new pair. A copy that sat out so
+many changes that it doesn't know the key now in use has to be installed by
+hand.
+
+A leaked key, spare or not, stays accepted by each copy until it has taken that
+release. Whoever holds it still has to get their files to those copies, through
+this repository's releases or the connection to them.
 
 If both keys are lost, make two new ones. Everyone has to install the next
 release by hand: installed copies refuse it, and after 30 days of that they

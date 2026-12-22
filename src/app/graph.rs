@@ -247,7 +247,7 @@ impl Tangle {
         if !n.is_page() {
             return None;
         }
-        let reading = self.expanded == Some(n.id);
+        let reading = self.reads(n.id);
         let in_use = self.focused == Some(n.id);
         let buttons = reading || in_use || hovered || self.is_selected(n.id);
         lay_header(self.header_rect(n), reading, buttons, !n.frozen && (in_use || reading))
@@ -269,6 +269,7 @@ impl Tangle {
             // Zoomed out, a page's title is drawn above it: that label is its header too.
             // For the page in use it is the address.
             let label = n.is_page()
+                && !self.reads(n.id)
                 && 13.0 * self.zoom < 9.0
                 && Rect::from_min_max(full.min - vec2(0.0, 28.0), pos2(full.max.x, full.min.y)).contains(p);
             if label {

@@ -523,6 +523,8 @@ pub struct Tangle {
     downloading: Vec<Shared>,
     /// The page in reading mode, filling the window.
     expanded: Option<u64>,
+    /// The page read before it, still filling the window while the camera goes to the next.
+    leaving: Option<u64>,
     /// The camera from before reading mode, to go back to.
     before_expand: Option<(Vec2, f32)>,
     /// When a page last took the keyboard or changed mode, for the hint.
@@ -604,6 +606,7 @@ impl Tangle {
             files_hovering: false,
             downloading: Vec::new(),
             expanded: None,
+            leaving: None,
             before_expand: None,
             hint_since: 0.0,
             favicons: HashMap::new(),

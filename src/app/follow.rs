@@ -8,6 +8,8 @@ use super::graph::ellipsize;
 const READING_MARGIN: f32 = 0.0;
 /// Below this zoom a page is too small to read: going into it brings the camera closer.
 const READABLE: f32 = 0.4;
+/// Room between two pages in reading mode while the camera goes from one to the other.
+const TURN_GAP: f32 = 80.0;
 
 /// The cards on the way back from a card to where its thread started: the
 /// first page first, the card itself last.
@@ -36,12 +38,22 @@ fn reading_size(n: &Node, room: Vec2) -> Vec2 {
     vec2(n.size.x * s, n.size.y * s + READING_HEADER)
 }
 
+/// How far apart two pages of the size `room` are kept while the camera goes from
+/// one to the other: as their cards are on the board, or farther, until they do not overlap.
+fn apart(d: Vec2, room: Vec2) -> Vec2 {
+    if d.length() < 1.0 {
+        return vec2(room.x, 0.0);
+    }
+    d * (room.x / d.x.abs()).min(room.y / d.y.abs()).max(1.0)
+}
+
 impl Tangle {
     // ---- reading mode ---------------------------------------------------
 
-    /// Whether a page fills the window, or is on its way to.
+    /// Whether a page fills the window: the one in reading mode, and the one
+    /// before it until the camera has left it.
     pub(super) fn reads(&self, id: u64) -> bool {
-        self.expanded == Some(id)
+        self.expanded == Some(id) || self.leaving == Some(id)
     }
 
     /// A card's rect in reading mode: the window's size at 100%, centered where the card sits.
@@ -65,9 +77,12 @@ impl Tangle {
             Some((pan, zoom)) if !self.view_of(pan, zoom).contains(rest.center()) => self.before_expand = Some(self.around(rest)),
             _ => {}
         }
-        self.expanded = Some(id);
+        let from = self.expanded.replace(id).filter(|from| *from != id);
         if let Some(n) = self.node_mut(id) {
             n.big = big;
+        }
+        if let Some(from) = from {
+            self.turn(from, id, big);
         }
         self.end_editing();
         self.select_only(id);
@@ -77,10 +92,38 @@ impl Tangle {
         self.fly_to(pan, zoom);
     }
 
+    /// From one page in reading mode to another. Both fill the window for the
+    /// whole trip, so neither changes size on the way. At that size they would
+    /// overlap where their cards sit, so the page being left moves away first,
+    /// and the camera with it: on screen nothing moves until the camera does.
+    fn turn(&mut self, from: u64, to: u64, big: Rect) {
+        let Some(here) = self.node(from).map(|n| n.big.center()) else {
+            // That page was closed: the next one is there at once, as when a tab closes.
+            if let Some(n) = self.node_mut(to) {
+                n.grow = 1.0;
+            }
+            (self.pan, self.zoom) = self.reading_camera(big);
+            self.leaving = None;
+            return;
+        };
+        let away = apart(big.center() - here, self.canvas.size() + Vec2::splat(TURN_GAP));
+        let shift = big.center() - away - here;
+        for n in &mut self.nodes {
+            if n.id == to {
+                n.grow = 1.0;
+            } else if n.grow > 0.0 {
+                n.big = n.big.translate(shift);
+            }
+        }
+        self.pan -= shift * self.zoom;
+        self.leaving = Some(from);
+    }
+
     /// Leaves reading mode: the card shrinks back and the camera returns to
     /// where it was, or steps back to show the card among its neighbors.
     pub(super) fn collapse(&mut self) {
         let Some(id) = self.expanded.take() else { return };
+        self.leaving = None;
         let before = self.before_expand.take();
         self.hint_since = self.now;
         let Some(rest) = self.node(id).map(|n| n.rest()) else { return };
@@ -100,6 +143,7 @@ impl Tangle {
     /// Ends reading mode without moving the camera: something else is about to move it.
     pub(super) fn drop_expanded(&mut self) {
         self.expanded = None;
+        self.leaving = None;
         self.before_expand = None;
     }
 
@@ -119,12 +163,18 @@ impl Tangle {
             self.drop_expanded();
         }
         let size = (self.canvas.size() - Vec2::splat(READING_MARGIN * 2.0)).max(vec2(320.0, 240.0));
-        let expanded = self.expanded;
+        // The camera is there: the page it left, now covered, goes back to its card.
+        if self.fly.is_none() {
+            self.leaving = None;
+        }
+        let (expanded, leaving) = (self.expanded, self.leaving);
         let step = dt / 0.3;
         for n in &mut self.nodes {
-            let target = if Some(n.id) == expanded { 1.0 } else { 0.0 };
+            let target = if Some(n.id) == expanded || Some(n.id) == leaving { 1.0 } else { 0.0 };
             if n.grow > 0.0 || target > 0.0 {
-                n.big = Rect::from_center_size(n.rest().center(), reading_size(n, size));
+                // A page being left shrinks from where it was put, not from over its card.
+                let center = if Some(n.id) == expanded { n.rest().center() } else { n.big.center() };
+                n.big = Rect::from_center_size(center, reading_size(n, size));
             }
             if n.grow < target {
                 n.grow = (n.grow + step).min(1.0);
@@ -317,6 +367,22 @@ mod tests {
     fn links_tied_in_a_loop_do_not_go_round_for_ever() {
         let edges = [(1, 2), (2, 3), (3, 1)];
         assert_eq!(way_back(&edges, 3), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn pages_do_not_overlap_on_the_way_from_one_to_the_other() {
+        let room = vec2(1520.0, 980.0);
+        // Side by side, closer than the window is wide.
+        assert_eq!(apart(vec2(1184.0, 0.0), room), vec2(1520.0, 0.0));
+        // The way back is the same way.
+        assert_eq!(apart(vec2(-1184.0, 0.0), room), vec2(-1520.0, 0.0));
+        // Below and to the side: clear of each other one way is enough.
+        let d = apart(vec2(1184.0, 812.0), room);
+        assert!((d.y - 980.0).abs() < 0.01 && d.x > 1184.0, "{d:?}");
+        // Far apart already.
+        assert_eq!(apart(vec2(4000.0, 100.0), room), vec2(4000.0, 100.0));
+        // In the same place.
+        assert_eq!(apart(Vec2::ZERO, room), vec2(1520.0, 0.0));
     }
 
     #[test]

@@ -33,13 +33,17 @@ impl Tangle {
                 }
             }
         }
-        // Reading mode dims the board behind the page that is growing to fill the window.
-        let veil = self.nodes.iter().filter(|n| n.grow > 0.0).max_by(|a, b| a.grow.total_cmp(&b.grow)).map(|n| (n.id, n.grow));
+        // Reading mode dims the board behind the page that is growing to fill the window,
+        // and behind both pages while the camera goes from one to another.
+        let veil = self.nodes.iter().map(|n| n.grow).fold(0.0, f32::max);
+        let veiled = self
+            .nodes
+            .iter()
+            .find(|n| n.grow > 0.0 && (self.reads(n.id) || (self.expanded.is_none() && n.grow == veil)))
+            .map(|n| n.id);
         for node in &self.nodes {
-            if let Some((id, grow)) = veil
-                && id == node.id
-            {
-                let t = grow * grow * (3.0 - 2.0 * grow);
+            if veiled == Some(node.id) {
+                let t = veil * veil * (3.0 - 2.0 * veil);
                 painter.rect_filled(self.canvas, 0.0, Color32::from_black_alpha((170.0 * t) as u8));
             }
             self.draw_node(&painter, node, hover, now);
@@ -330,9 +334,9 @@ impl Tangle {
         let font = 13.0 * self.zoom;
         let pad = 12.0 * self.zoom;
         let parts = self.header_parts(node, hover_part.is_some());
-        let reading = self.expanded == Some(node.id);
+        let reading = self.reads(node.id);
         let favicon = self.favicons.get(&node.site()).and_then(|t| t.as_ref());
-        if font < 9.0 {
+        if font < 9.0 && !reading {
             // Too small to read in the header: label the card from above instead.
             let x0 = full.min.x + 2.0;
             let mut x = x0;

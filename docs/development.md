@@ -19,9 +19,11 @@ Then, on Linux:
 ./update.sh               # move to the newest release and install it
 ```
 
-`./update.sh` stops if anything in the tree was changed. It runs
-`export-cef-dir` when the release needs another Chromium, and passes its
-arguments and `PREFIX` on to `./install.sh`. If it fails halfway, run it again.
+`./update.sh` moves to the newest published release, which it asks GitHub for
+with `curl`. It stops if anything in the tree was changed, runs `export-cef-dir`
+when `CEF_PATH` holds another Chromium than the release needs, and passes its
+arguments and `PREFIX` on to `./install.sh`. If it fails halfway, it prints the
+command that carries on.
 
 On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
 `packaging/macos.sh` build the app into `dist/`. A Mac build without a Developer

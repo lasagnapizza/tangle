@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Moves this source tree to the newest release and installs it (Linux):
+# Moves this source tree to the newest published release and installs it (Linux):
 #
 #   ./update.sh                    arguments and PREFIX go on to ./install.sh
 #
@@ -15,12 +15,46 @@ stop() {
   exit 1
 }
 
-# The version of cef-dll-sys in a Cargo.lock: <crate version>+<CEF version>.
-cef_version() {
-  sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}'
+# The CEF version the source at a commit is built with. Cargo.lock has
+# cef-dll-sys as <crate version>+<CEF version>.
+cef_wanted() {
+  git show "$1:Cargo.lock" |
+    sed -n '/^name = "cef-dll-sys"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}'
+}
+
+# The CEF version in a folder, from the name of the archive it came in:
+# cef_binary_<CEF version>+... Nothing when that can't be read. Asked of the
+# folder itself, which other source trees and run.sh fill too.
+cef_found() {
+  sed -n 's/.*"name" *: *"cef_binary_\([^+"]*\)+.*/\1/p' "$1/archive.json" 2>/dev/null || true
+}
+
+# The newest published release, which is what installed copies go by too. A tag
+# is there before its release is tested and published, and stays when the
+# release is taken back.
+newest_release() {
+  local releases=https://github.com/lasagnapizza/tangle/releases answer
+  command -v curl >/dev/null ||
+    stop "curl is needed to ask GitHub for the newest release. Nothing was changed."
+  # -q: no settings from ~/.curlrc. The answer is only where the address leads.
+  answer="$(curl -q -sS --max-time 30 -A tangle-update -o /dev/null -w '%{redirect_url}' "$releases/latest")" ||
+    stop "Could not ask GitHub for the newest release. Nothing was changed."
+  [ "$answer" != "$releases" ] || stop "There is no published release of Tangle. Nothing was changed."
+  [[ $answer =~ ^"$releases/tag/"(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+    stop "GitHub's answer does not name a release. Nothing was changed."
+  echo "${BASH_REMATCH[1]}"
 }
 
 main() {
+  # The command that was run, to print again if it has to be: with what was set
+  # for it, quoted so that it can be pasted.
+  local again="" self="$0" name
+  [[ $self == */* ]] || self="./$self"
+  for name in PREFIX CEF_PATH; do
+    [ -z "${!name+set}" ] || again+="$name=$(printf '%q' "${!name}") "
+  done
+  again+="$(printf '%q ' "$self" "$@")"
+
   cd "$(dirname "$0")"
   [ "$(uname -s)" = Linux ] ||
     stop "update.sh is for Linux, like install.sh. Elsewhere, download the new release."
@@ -40,21 +74,37 @@ main() {
       "Get the rest with: git fetch --unshallow"
   git remote get-url origin >/dev/null 2>&1 ||
     stop "This clone has no remote called origin to get releases from. Nothing was changed."
-  git fetch --quiet --tags origin || stop "Could not get the releases from origin. Nothing was changed."
 
-  local newest target head
-  newest="$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
-  [ -n "$newest" ] || stop "There are no release tags (vX.Y.Z) here. Nothing was changed."
-  target="$(git rev-parse "refs/tags/$newest^{commit}")"
+  local newest theirs target head status=0
+  newest="$(newest_release)"
+  git ls-remote --exit-code origin "refs/tags/$newest" >/dev/null || status=$?
+  [ "$status" != 2 ] ||
+    stop "The newest release is $newest, and origin has no such tag. Nothing was changed." \
+      "If origin is a fork, bring the tag to it first."
+  [ "$status" = 0 ] || stop "Could not reach origin. Nothing was changed."
+  # This one tag and no other, so that no other can be in the way.
+  git fetch --quiet --no-tags origin "refs/tags/$newest" ||
+    stop "Could not get $newest from origin. Nothing was changed."
+  theirs="$(git rev-parse FETCH_HEAD)"
+  target="$(git rev-parse "$theirs^{commit}")"
+  if ! git rev-parse --quiet --verify "refs/tags/$newest" >/dev/null; then
+    git update-ref "refs/tags/$newest" "$theirs"
+  elif [ "$(git rev-parse "refs/tags/$newest^{commit}")" != "$target" ]; then
+    stop "The tag $newest here is not the one origin has. Nothing was changed." \
+      "To take origin's: git fetch --force origin refs/tags/$newest:refs/tags/$newest" \
+      "Then run ./update.sh again."
+  fi
   head="$(git rev-parse HEAD)"
 
   # There while an update is unfinished, so that running this again carries on
-  # although the release is checked out by then. It holds the CEF version that
-  # CEF_PATH has, and the way back to where the person was.
-  local mark
+  # although the release is checked out by then. It holds the commit the update
+  # was going to and the way back to where the person was. One about another
+  # commit than the one checked out is of no use any more.
+  local mark marked=""
   mark="$(git rev-parse --git-path tangle-update)"
+  [ ! -f "$mark" ] || [ "$(sed -n 1p "$mark")" != "$head" ] || marked=yes
   if [ "$head" = "$target" ]; then
-    if [ ! -f "$mark" ]; then
+    if [ -z "$marked" ]; then
       echo "Already on the newest version, $newest."
       echo "To build and install it again: ./install.sh"
       return
@@ -69,21 +119,16 @@ main() {
   old="$(git describe --tags --always)"
   if branch="$(git symbolic-ref --quiet --short HEAD)"; then
     [ "$head" = "$target" ] || back="git switch $branch"
-  elif [ -f "$mark" ]; then
+  elif [ -n "$marked" ]; then
     back="$(sed -n 2p "$mark")"
   else
     back="git switch --detach $old"
   fi
 
   export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
-  local have want fetch=""
-  want="$(git show "$target:Cargo.lock" | cef_version)"
-  if [ -f "$mark" ]; then
-    have="$(sed -n 1p "$mark")"
-  else
-    have="$(cef_version <Cargo.lock)"
-  fi
-  if [ ! -f "$CEF_PATH/libcef.so" ] || [ "$have" != "$want" ]; then
+  local want fetch=""
+  want="$(cef_wanted "$target")"
+  if [ ! -f "$CEF_PATH/libcef.so" ] || [ "$(cef_found "$CEF_PATH")" != "$want" ]; then
     fetch=yes
     # Looked for before anything moves.
     command -v export-cef-dir >/dev/null ||
@@ -98,7 +143,7 @@ main() {
     fi
   fi
 
-  printf '%s\n%s\n' "$have" "$back" >"$mark"
+  printf '%s\n%s\n' "$target" "$back" >"$mark"
   if [ "$head" != "$target" ]; then
     git -c advice.detachedHead=false checkout --quiet "refs/tags/$newest" ||
       stop "Could not check out $newest."
@@ -109,20 +154,17 @@ main() {
     [ -z "$back" ] || echo "You were on ${back##* }. To go back there: $back"
   }
   unfinished() {
-    printf '%s\n' "$1" \
-      "The source is on $newest. The installed Tangle is still the one before." \
-      "Run $2 again to carry on." >&2
+    printf '%s\n' "$@" "The source is on $newest. To carry on, run:" "  $again" >&2
     way_back >&2
     exit 1
   }
 
   if [ -n "$fetch" ]; then
     # The CEF version the release is built for, whichever export-cef-dir this is.
-    export-cef-dir --force --version "${want#*+}" "$CEF_PATH" ||
-      unfinished "Fetching Chromium failed." "./update.sh"
-    printf '%s\n%s\n' "$want" "$back" >"$mark"
+    export-cef-dir --force --version "$want" "$CEF_PATH" ||
+      unfinished "Fetching Chromium failed. Nothing installed was touched."
   fi
-  ./install.sh "$@" || unfinished "Building or installing failed." "./update.sh (or ./install.sh)"
+  ./install.sh "$@" || unfinished "./install.sh failed. Running it again finishes the install."
   rm -f "$mark"
   echo "Updated to $newest."
   way_back

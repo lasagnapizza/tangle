@@ -457,6 +457,32 @@ struct LayoutAnim {
     moves: Vec<(u64, Pos2, Pos2)>,
 }
 
+/// How far the first frame of this launch has come.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FirstDraw {
+    Waiting,
+    /// This frame is being put together. It is drawn after `ui` returns, where a
+    /// crash would still be one before the first frame.
+    Drawing(u64),
+    Over,
+}
+
+impl FirstDraw {
+    /// Asked at the start of every `ui`, with the number of its frame, since egui
+    /// can run `ui` twice before it draws. True once, when a later frame begins.
+    fn just_drawn(&mut self, frame: u64) -> bool {
+        match *self {
+            FirstDraw::Waiting => *self = FirstDraw::Drawing(frame),
+            FirstDraw::Drawing(first) if frame > first => {
+                *self = FirstDraw::Over;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
 pub struct Tangle {
     board: u64,
     board_name: String,
@@ -536,7 +562,9 @@ pub struct Tangle {
     hint_since: f64,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
-    /// When a note about updates was last asked for. None until the first frame.
+    /// Whether this launch has drawn a frame. Unlike `first_frame`, which is per board.
+    first_draw: FirstDraw,
+    /// When a note about updates was last asked for. None until a frame was drawn.
     note_asked: Option<f64>,
     /// For testing: restart as soon as an update is ready.
     restart_when_ready: bool,
@@ -621,8 +649,12 @@ impl Tangle {
             hint_since: 0.0,
             favicons: HashMap::new(),
             toasts: Vec::new(),
+            first_draw: FirstDraw::Waiting,
             note_asked: None,
-            restart_when_ready: restart_when_ready(),
+            restart_when_ready: restarts_when_ready(
+                std::env::var("TANGLE_UPDATE_URL").ok().as_deref(),
+                std::env::var("TANGLE_UPDATE_RESTART").ok().as_deref(),
+            ),
             palette: None,
             find: None,
             layout_anim: None,
@@ -713,9 +745,9 @@ pub fn frameless() -> bool {
 /// TANGLE_UPDATE_RESTART=1 stands in for a click on "Restart now", for testing.
 /// It needs a server of one's own, so that left set by accident it never closes
 /// a Tangle in use.
-fn restart_when_ready() -> bool {
-    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-    set("TANGLE_UPDATE_URL").is_some() && set("TANGLE_UPDATE_RESTART").is_some_and(|value| value == "1")
+/// `url` is TANGLE_UPDATE_URL and `restart` is TANGLE_UPDATE_RESTART.
+fn restarts_when_ready(url: Option<&str>, restart: Option<&str>) -> bool {
+    url.is_some_and(|url| !url.is_empty()) && restart == Some("1")
 }
 
 /// Whether the app resizes the window by its edges itself. The Mac keeps its
@@ -868,6 +900,15 @@ impl eframe::App for Tangle {
         self.ppp = ctx.pixels_per_point();
         self.maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
+        // A version that can draw a frame works, and the way back to the one before it goes.
+        if self.first_draw.just_drawn(ctx.cumulative_frame_nr()) {
+            update::first_frame();
+            self.note_asked = Some(now);
+        } else if self.first_draw != FirstDraw::Over {
+            // Only the next frame can tell that this one was drawn.
+            ctx.request_repaint();
+        }
+
         self.sync_pages(&ctx, now);
 
         // Another launch of tangle (or the command line) asked for these.
@@ -912,11 +953,6 @@ impl eframe::App for Tangle {
                     self.first_frame = false;
                     if debug() {
                         eprintln!("tangle: first frame, canvas {:?}, ppp {}", self.canvas, self.ppp);
-                    }
-                    // Every board has a first frame. Only that of the first one says that this version works.
-                    if self.note_asked.is_none() {
-                        update::first_frame();
-                        self.note_asked = Some(now);
                     }
                     if self.fit_on_open {
                         self.fit_on_open = false;
@@ -986,6 +1022,27 @@ impl eframe::App for Tangle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_frame_is_drawn_once_a_later_one_begins() {
+        let mut first = FirstDraw::Waiting;
+        assert!(!first.just_drawn(7));
+        // egui ran the same frame again before drawing it.
+        assert!(!first.just_drawn(7));
+        assert!(first.just_drawn(8));
+        for frame in [8, 9, 10, 500] {
+            assert!(!first.just_drawn(frame), "again at {frame}");
+        }
+    }
+
+    #[test]
+    fn a_restart_by_itself_needs_a_server_of_ones_own() {
+        let server = Some("http://127.0.0.1:8000");
+        assert!(restarts_when_ready(server, Some("1")));
+        for (url, restart) in [(None, Some("1")), (Some(""), Some("1")), (server, None), (server, Some("")), (server, Some("0")), (None, None)] {
+            assert!(!restarts_when_ready(url, restart), "{url:?} {restart:?}");
+        }
+    }
 
     #[test]
     fn a_page_header_grows_with_it_into_reading_mode() {

@@ -615,7 +615,7 @@ impl Tangle {
     // ---- toasts ---------------------------------------------------------
 
     /// What there is to say about updates becomes a toast. Asked once a second,
-    /// and first a second after the first frame: opening a board can take up
+    /// and first a second after a frame was drawn: opening a board can take up
     /// the frames after it, and a toast would run out its time unseen.
     pub(super) fn follow_updates(&mut self, ctx: &egui::Context, now: f64) {
         if self.restart_when_ready && matches!(update::status(), Status::Ready(_)) {
@@ -1199,7 +1199,7 @@ struct Scene {
 }
 
 impl Scene {
-    /// `asked` is when a note was last asked for, None before the first frame.
+    /// `asked` is when a note was last asked for, None before a frame was drawn.
     fn takes_a_note(self, asked: Option<f64>, now: f64) -> bool {
         asked.is_some_and(|asked| now - asked >= 1.0)
             && self.focused
@@ -1682,7 +1682,7 @@ mod tests {
 
     #[test]
     fn a_note_is_asked_for_once_a_second() {
-        // Not before the first frame, which counts as having asked.
+        // Not before a frame was drawn, which counts as having asked.
         assert!(!CLEAR.takes_a_note(None, 50.0));
         assert!(!CLEAR.takes_a_note(Some(50.0), 50.9));
         assert!(CLEAR.takes_a_note(Some(50.0), 51.0));

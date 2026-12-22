@@ -600,6 +600,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// As the first Tangle that updates itself wrote it.
+    const FIRST: &str = r#"{
+  "last_try": 1800000000, "last_ok": 1799996400, "watching_since": 1790000000,
+  "waiting": {
+    "release": {
+      "version": "2.2.0", "name": "tangle", "size": 1,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "file": "tangle", "since": 1800000000
+  },
+  "attempt": { "version": "2.1.0", "program": "/here/Tangle.AppImage", "old": "old", "starts": 1 },
+  "tries": { "2.1.0": 1 },
+  "last_note": 1799990000, "stuck_noted": "2.0.9", "stale_noted": true, "partial": true
+}"#;
+
+    /// An update is written about by one version and read about by the other, in
+    /// both directions: the old one can come back.
+    #[test]
+    fn the_first_record_still_loads() {
+        let record: Record = serde_json::from_str(FIRST).unwrap();
+        let attempt = Attempt { version: "2.1.0".into(), program: here().into(), old: Some("old".into()), starts: 1, at: 0 };
+        let expected = Record {
+            last_try: NOW,
+            last_ok: NOW - HOUR,
+            watching_since: 1_790_000_000,
+            attempt: Some(attempt),
+            tries: BTreeMap::from([("2.1.0".into(), 1)]),
+            last_note: 1_799_990_000,
+            stuck_noted: "2.0.9".into(),
+            stale_noted: true,
+            partial: true,
+            ..holding("2.2.0")
+        };
+        assert_eq!(json(&record), json(&expected));
+    }
+
+    #[test]
+    fn the_first_tangle_can_read_what_is_written_now() {
+        /// Everything in `now` that is also in `then`. Fields it doesn't know are
+        /// passed over there.
+        fn as_then(now: &serde_json::Value, then: &serde_json::Value) -> serde_json::Value {
+            let (Some(now), Some(then)) = (now.as_object(), then.as_object()) else { return now.clone() };
+            then.iter().map(|(name, then)| (name.clone(), as_then(&now[name], then))).collect()
+        }
+        let then: serde_json::Value = serde_json::from_str(FIRST).unwrap();
+        let mut record: Record = serde_json::from_str(FIRST).unwrap();
+        record.under_way = true;
+        (record.newest, record.gave_up_noted) = ("2.2.0".into(), "2.0.8".into());
+        record.attempt.as_mut().unwrap().at = NOW;
+        record.waiting.as_mut().unwrap().signed = Signed { list: "{}".into(), signature: "s".into() };
+        let now = serde_json::to_value(&record).unwrap();
+        // Nothing it needs is gone, or is written in another way.
+        assert_eq!(as_then(&now, &then), then);
+    }
+
     #[test]
     fn a_damaged_record_is_a_fresh_one() {
         let dir = folder("damaged");

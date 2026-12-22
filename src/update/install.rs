@@ -147,7 +147,8 @@ fn has_uninstaller(folder: &Path) -> bool {
     let Ok(entries) = fs::read_dir(folder) else { return false };
     entries.flatten().any(|entry| {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        name.starts_with("unins") && name.ends_with(".exe")
+        let number = name.strip_prefix("unins").and_then(|rest| rest.strip_suffix(".exe"));
+        number.is_some_and(|number| number.len() == 3 && number.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
@@ -247,7 +248,10 @@ mod tests {
             let folder = Folder::new(&format!("windows-{i}"));
             let exe = folder.0.join("tangle-browser.exe");
             fs::write(&exe, "").unwrap();
-            fs::write(folder.0.join("unins000.dat"), "").unwrap();
+            // Other programs start like it too, UninsHs among them.
+            for other in ["unins000.dat", "UninsHs.exe", "unins.exe", "unins00.exe", "unins0000.exe", "uninstall.exe"] {
+                fs::write(folder.0.join(other), "").unwrap();
+            }
             assert_eq!(which(&on_its_own(exe.clone())), Install::ByHand);
             fs::write(folder.0.join(name), "").unwrap();
             assert_eq!(which(&on_its_own(exe)), Install::Windows(folder.0.clone()));

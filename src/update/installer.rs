@@ -14,12 +14,14 @@ use super::handover::{self, Asked};
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-#[cfg(any(windows, test))]
 use std::time::{Duration, Instant};
 
 /// packaging/windows/installer.iss has the same name in it.
 #[cfg(any(windows, test))]
 const MUTEX: &str = r"Local\TangleBrowserUpdate";
+/// There while any installer of Tangle runs, also one that a person started.
+#[cfg(any(windows, test))]
+const ANY_SETUP: &str = r"Local\TangleBrowserSetup";
 
 /// How long the installer gets to unpack itself, which takes it a second. A
 /// virus scanner may want to read all of it first.
@@ -31,32 +33,71 @@ fn wanted(updates: &Path) -> PathBuf {
     updates.join("wanted")
 }
 
-/// Leaves a launch to the installer that is at work. True: this process has to
-/// end at once, and the installer opens Tangle.
+/// What became of a launch that found an installer at work.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Left {
+    /// This process has to end at once, and the installer opens Tangle.
+    ToIt,
+    /// The install is over, and this launch goes on like any other.
+    Over,
+    /// The install is over, but only after a wait: the files are others by now.
+    Waited,
+    /// The installer is still there after all the time it was given.
+    TooLong,
+}
+
+/// Leaves a launch to the installer that is at work.
 ///
 /// The installer looks for the file, lets go of the mutex and looks once more. If
 /// the mutex is still there after the file was written, one of the two looks
 /// finds it. If not, the install is over, and this launch goes on like any other.
 /// Both can open Tangle then, and Chromium hands the second to the first.
-pub fn leave_it_to(updates: &Path, asked: Asked, at_work: &dyn Fn() -> bool, log: &dyn Fn(&str)) -> bool {
+///
+/// If the file can't be written, nobody would open Tangle. Then the installer is
+/// waited for, but not for longer than `patience`.
+pub fn leave_it_to(
+    updates: &Path,
+    asked: Asked,
+    at_work: &dyn Fn() -> bool,
+    patience: Duration,
+    log: &dyn Fn(&str),
+) -> Left {
     if let Err(error) = handover::leave(updates, asked) {
         log(&format!("could not pass on what to open: {error}"));
     }
     let wanted = wanted(updates);
     if let Err(error) = std::fs::write(&wanted, "") {
-        // Still not opening: that could leave a mix of two versions behind, and
-        // this only leaves somebody to click once more.
-        log(&format!("an update is being installed, and could not be asked to open Tangle: {error}"));
-        return true;
+        handover::take_back(updates);
+        if !at_work() {
+            log("an update was installed just now");
+            return Left::Over;
+        }
+        // Still not opening: that would be in the way of the installer.
+        log(&format!("waiting for an update, which could not be asked to open Tangle: {error}"));
+        let started = Instant::now();
+        while started.elapsed() < patience {
+            std::thread::sleep(Duration::from_millis(100));
+            if !at_work() {
+                return Left::Waited;
+            }
+        }
+        log("the installer does not end");
+        return Left::TooLong;
     }
     if at_work() {
         log("an update is being installed, which opens Tangle when it is done");
-        return true;
+        return Left::ToIt;
     }
     let _ = std::fs::remove_file(&wanted);
     handover::take_back(updates);
     log("an update was installed just now");
-    false
+    Left::Over
+}
+
+/// Opens the Tangle in `folder` with what this launch was asked for, in its
+/// place. Only at a launch: it is handed all that this process was given.
+pub fn open_with(folder: &Path, args: &[String]) -> std::io::Result<()> {
+    std::process::Command::new(folder.join("tangle.exe")).args(args).spawn().map(drop)
 }
 
 /// Whether a launch has asked for Tangle to be opened. Asks once.
@@ -69,7 +110,7 @@ pub fn was_asked(updates: &Path) -> bool {
 /// would only know of the last.
 #[cfg(any(windows, test))]
 fn installer_args(folder: &Path, wanted: &Path, relaunch: bool) -> Vec<OsString> {
-    let switches = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOCLOSEAPPLICATIONS", "/update=1"];
+    let switches = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOCANCEL", "/NOCLOSEAPPLICATIONS", "/update=1"];
     let mut args: Vec<OsString> = switches.map(OsString::from).into();
     for (name, path) in [("/DIR=", folder), ("/wanted=", wanted)] {
         let mut arg = OsString::from(name);
@@ -119,23 +160,42 @@ fn hand_over(taken: &dyn Fn() -> bool, ended: &dyn Fn() -> Option<u32>, limit: D
     Ok(())
 }
 
+/// Why the installer is not at work.
+#[cfg(windows)]
+pub enum NotStarted {
+    /// Another one is.
+    Busy,
+    Failed(String),
+}
+
+#[cfg(windows)]
+impl From<String> for NotStarted {
+    fn from(why: String) -> NotStarted {
+        NotStarted::Failed(why)
+    }
+}
+
 /// Starts the installer `file` on the copy in `folder`. It goes on once this
 /// process has ended, and with `relaunch` it opens Tangle at its end.
 #[cfg(windows)]
-pub fn start(file: &Path, folder: &Path, updates: &Path, relaunch: bool) -> Result<(), String> {
+pub fn start(file: &Path, folder: &Path, updates: &Path, relaunch: bool) -> Result<(), NotStarted> {
     // It runs in another folder than this process.
     let whole = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let (file, wanted) = (whole(file), whole(&wanted(updates)));
+    if at_work() || any_setup() {
+        return Err(NotStarted::Busy);
+    }
     // Of an earlier one that was cut short. From here on, whoever writes it has
     // seen the mutex.
     let _ = std::fs::remove_file(&wanted);
     let mutex = system::Mutex::new().map_err(|e| format!("could not announce the installer: {e}"))?;
+    let mutex = mutex.ok_or(NotStarted::Busy)?;
     let line = command_line(&file, &installer_args(folder, &wanted, relaunch));
     // Not in the folder it is about to fill, which is where the Start menu starts
     // Tangle.
     let installer = system::start(&file, line, Some(&std::env::temp_dir()))
         .map_err(|e| format!("could not start {}: {e}", file.display()))?;
-    hand_over(&|| mutex.is_taken(), &|| installer.ended(), UNPACKING)
+    Ok(hand_over(&|| mutex.is_taken(), &|| installer.ended(), UNPACKING)?)
 }
 
 /// Opens the Tangle in `folder`, on its own.
@@ -150,7 +210,20 @@ pub fn open(folder: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub use system::{at_work, shutting_down};
+pub use system::shutting_down;
+
+/// Whether an installer is replacing files, or is about to.
+#[cfg(windows)]
+pub fn at_work() -> bool {
+    system::exists(MUTEX)
+}
+
+/// Whether any installer of Tangle runs, also one that a person started. That one
+/// closes Tangle, which must not start another beside it.
+#[cfg(windows)]
+pub fn any_setup() -> bool {
+    system::exists(ANY_SETUP)
+}
 
 /// Whether an installer is replacing files, or is about to.
 #[cfg(not(windows))]
@@ -166,7 +239,7 @@ mod system {
     use std::path::Path;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Threading::{
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateMutexW, CreateProcessW, DETACHED_PROCESS,
@@ -179,9 +252,9 @@ mod system {
         text.as_ref().encode_wide().chain([0]).collect()
     }
 
-    /// Whether an installer is replacing files, or is about to.
-    pub fn at_work() -> bool {
-        let mutex = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(super::MUTEX).as_ptr()) };
+    pub fn exists(mutex: &str) -> bool {
+        let name = wide(mutex);
+        let mutex = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
         if mutex.is_null() {
             // One of an administrator is there, and not for everybody to open.
             return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
@@ -201,9 +274,18 @@ mod system {
     pub struct Mutex(HANDLE);
 
     impl Mutex {
-        pub fn new() -> Result<Mutex> {
-            let mutex = unsafe { CreateMutexW(null(), 0, wide(super::MUTEX).as_ptr()) };
-            if mutex.is_null() { Err(Error::last_os_error()) } else { Ok(Mutex(mutex)) }
+        /// Nothing if it is there already: another installer is at work.
+        pub fn new() -> Result<Option<Mutex>> {
+            let name = wide(super::MUTEX);
+            let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+            let error = Error::last_os_error();
+            let is = |code: u32| error.raw_os_error() == Some(code as i32);
+            if mutex.is_null() {
+                return if is(ERROR_ACCESS_DENIED) { Ok(None) } else { Err(error) };
+            }
+            // Closes it again if it is not to be ours.
+            let mutex = Mutex(mutex);
+            Ok(if is(ERROR_ALREADY_EXISTS) { None } else { Some(mutex) })
         }
 
         /// Whether the installer owns it. Has to be asked by one thread only.
@@ -291,6 +373,8 @@ mod tests {
     use crate::update::check::tests::{Folder, NOW};
     use std::cell::{Cell, RefCell};
 
+    const LIMIT: Duration = Duration::from_secs(20);
+
     fn asked(address: &str) -> Asked {
         Asked { args: vec![address.into()], cwd: "/".into(), at: NOW }
     }
@@ -304,6 +388,7 @@ mod tests {
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/SP-",
+            "/NOCANCEL",
             "/NOCLOSEAPPLICATIONS",
             "/update=1",
             r"/DIR=C:\Users\Zoë Ñu\AppData\Local\Programs\Tangle Browser",
@@ -328,6 +413,7 @@ mod tests {
     fn the_installer_knows_the_same_names() {
         let script = include_str!("../../packaging/windows/installer.iss");
         assert!(script.contains(&format!("'{MUTEX}'")));
+        assert!(script.contains(&format!("'{ANY_SETUP}'")));
         for arg in installer_args(Path::new("a"), Path::new("b"), true) {
             let arg = arg.into_string().unwrap();
             // Those in small letters are ours.
@@ -391,7 +477,7 @@ mod tests {
                         installer.go_on(after);
                         installer.at_work()
                     };
-                    let left = leave_it_to(&updates, asked("https://a.example"), &second_look, &|_| {});
+                    let left = leave_it_to(&updates, asked("https://a.example"), &second_look, LIMIT, &|_| {}) == Left::ToIt;
                     installer.go_on(Installer::STEPS - before - between - after);
 
                     let opened = installer.opened.get() + u32::from(!left);
@@ -409,15 +495,27 @@ mod tests {
         let folder = Folder::new("during");
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        assert!(leave_it_to(&folder.updates(), asked("https://a.example"), &|| true, &log));
+        assert_eq!(leave_it_to(&folder.updates(), asked("https://a.example"), &|| true, LIMIT, &log), Left::ToIt);
         assert!(wanted(&folder.updates()).exists());
         assert_eq!(handover::collect(&folder.updates(), NOW), [asked("https://a.example")]);
         assert_eq!(lines.borrow().len(), 1);
+    }
 
-        // It can't ask. Opening would still spoil the install.
+    /// Nobody else would open Tangle then.
+    #[test]
+    fn a_launch_that_cannot_ask_waits_for_the_installer() {
+        let folder = Folder::new("cannot-ask");
         let nowhere = folder.updates().join("not-there");
-        assert!(leave_it_to(&nowhere, asked("https://a.example"), &|| true, &log));
-        assert!(lines.borrow().len() > 1);
+        let looks = Cell::new(0);
+        let leave = |ends_at: u32, patience| {
+            looks.set(0);
+            let at_work = || looks.replace(looks.get() + 1) < ends_at;
+            leave_it_to(&nowhere, asked("https://a.example"), &at_work, patience, &|_| {})
+        };
+        assert_eq!(leave(0, LIMIT), Left::Over);
+        assert_eq!(leave(3, LIMIT), Left::Waited);
+        assert_eq!(looks.get(), 4);
+        assert_eq!(leave(u32::MAX, Duration::from_millis(250)), Left::TooLong);
     }
 
     #[test]

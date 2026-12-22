@@ -23,7 +23,9 @@ pub use check::RELEASES;
 use crate::store::{self, now_secs};
 use handover::{Asked, Lock, Place, Word};
 use install::{Install, Stuck, Surroundings};
+use installer::Left;
 use manifest::Version;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -73,6 +75,9 @@ static LOCK: Mutex<Option<Lock>> = Mutex::new(None);
 /// to a slow disk takes a while.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long a launch waits for an installer that it can't ask to open Tangle.
+const INSTALLING: Duration = Duration::from_secs(60);
+
 fn lock() -> MutexGuard<'static, Option<Lock>> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -99,10 +104,31 @@ pub fn at_launch(args: &[String]) -> bool {
     };
     // Ends before it is in the way of the installer. For a launch that is not,
     // looking for one is a single question to the system.
+    let given_up = Cell::new(false);
     let left_to_the_installer = || {
-        !by_hand
-            && installer::at_work()
-            && installer::leave_it_to(&record::dir(), asked(), &installer::at_work, &log)
+        let Install::Windows(folder) = &install else { return false };
+        if given_up.get() || !installer::at_work() {
+            return false;
+        }
+        match installer::leave_it_to(&record::dir(), asked(), &installer::at_work, INSTALLING, &log) {
+            Left::ToIt => true,
+            Left::Over => false,
+            Left::TooLong => {
+                given_up.set(true);
+                false
+            }
+            // This process runs what was there before.
+            Left::Waited => match installer::open_with(folder, args) {
+                Ok(()) => {
+                    log("opened what is installed now");
+                    true
+                }
+                Err(error) => {
+                    log(&format!("opening this one instead: {error}"));
+                    false
+                }
+            },
+        }
     };
     if left_to_the_installer() {
         return true;
@@ -110,6 +136,9 @@ pub fn at_launch(args: &[String]) -> bool {
     let (ours, late) = match handover::take(&lock_file(), PATIENCE) {
         Ok(Place::Ours(ours)) => (Some(ours), false),
         Ok(Place::Late(ours)) => (ours, true),
+        // The one that has the lock may only be about to leave it to the installer.
+        Ok(Place::Taken) if left_to_the_installer() => return true,
+        Err(_) if left_to_the_installer() => return true,
         Ok(Place::Taken) => {
             log("another Tangle is open");
             return false;

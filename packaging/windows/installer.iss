@@ -43,12 +43,19 @@ WizardStyle=modern
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+; An update is unpacked beside what is installed, and PutInPlace moves it over
+; once all of it is there. The compiler stores each file once. What is new in this
+; version also goes right to its place, for the uninstaller to know it.
 [Files]
-Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: MakeWay
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: not Updating; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Check: Updating; Flags: onlyifdoesntexist recursesubdirs createallsubdirs
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}\new-version"; Check: Updating; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
-; What MakeWay moved aside and nobody has deleted since.
-Type: files; Name: "{app}\*.before-update"
+; Left by an update that was cut short, or that somebody still ran the old
+; version of.
+Type: filesandordirs; Name: "{app}\new-version"
+Type: filesandordirs; Name: "{app}\old-version-*"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tangle.exe"
@@ -57,17 +64,51 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tangle.exe"; Tasks: desktopic
 [Run]
 Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
+; Size is what all of the files take up, added up here one folder at a time.
+#define Root SourcePath + "..\..\dist\" + Folder + "\"
+#define Size 0
+#define Folders "|"
+#define Dir ""
+#define Name ""
+#define Found 0
+#define More 0
+#sub AddFound
+  #expr Name = FindGetFileName(Found)
+  #if DirExists(Root + Dir + Name)
+    #if Name != "." && Name != ".."
+      #expr Folders = Folders + Dir + Name + "\|"
+    #endif
+  #else
+    #expr Size = Size + FileSize(Root + Dir + Name)
+  #endif
+#endsub
+#sub AddFolder
+  #expr Dir = Copy(Folders, 1, Pos("|", Folders) - 1)
+  #expr Folders = Copy(Folders, Pos("|", Folders) + 1)
+  #for {Found = More = FindFirst(Root + Dir + "*", faAnyFile); More; More = FindNext(Found)} AddFound
+  #expr FindClose(Found)
+#endsub
+#for {0; Folders != ""; 0} AddFolder
+#if Size <= 0
+  #error There is nothing to install.
+#endif
+
 [Code]
 // Tangle updates itself by running this installer with /update=1, and with
-// /relaunch=1 to be opened again afterwards. None of what follows happens in
-// an install a person runs.
+// /relaunch=1 to be opened again afterwards. SetupMutex is all of what follows
+// that also happens in an install a person runs.
 
 const
   // There for as long as this installer may be replacing files. A Tangle that
   // is opened meanwhile looks for it, writes the file named by /wanted= and ends
   // at once, or its own files would be in the way. src/update/installer.rs has
-  // the same name in it.
+  // the same names in it.
   UpdateMutex = 'Local\TangleBrowserUpdate';
+  // There while any installer of Tangle runs. A Tangle that closes for it does
+  // not start another one.
+  SetupMutex = 'Local\TangleBrowserSetup';
+  WAIT_OBJECT_0 = 0;
+  WAIT_ABANDONED = $80;
 
 var
   AtWork: THandle;
@@ -87,24 +128,40 @@ end;
 
 // The first thing Setup does. The Tangle that started it has the mutex open, and
 // ends once it finds it owned: from then on this keeps it there. That Tangle
-// owns it for an instant whenever it looks.
+// owns it for an instant whenever it looks. Whoever owns it for longer is another
+// update at work, and two would write over each other.
 function InitializeSetup: Boolean;
+var
+  Waited: DWORD;
 begin
   Result := True;
+  // Windows closes it when Setup ends.
+  CreateMutexW(0, False, SetupMutex);
   if not Updating then
     exit;
   AtWork := CreateMutexW(0, False, UpdateMutex);
-  if AtWork <> 0 then
-    WaitForSingleObject(AtWork, 5000);
+  Result := AtWork <> 0;
+  if not Result then
+    exit;
+  Waited := WaitForSingleObject(AtWork, 5000);
+  Result := (Waited = WAIT_OBJECT_0) or (Waited = WAIT_ABANDONED);
+  if not Result then
+  begin
+    Log('Another update is being installed.');
+    CloseHandle(AtWork);
+    AtWork := 0;
+  end;
 end;
 
 // Windows will not let a running program's files be opened for writing, so a
 // file that opens with nobody else let in is one no copy of Tangle is using.
 // A file that is not there holds nothing up.
-function IsFree(const Path: String): Boolean;
+function IsFree(const Name: String): Boolean;
 var
+  Path: String;
   Stream: TFileStream;
 begin
+  Path := ExpandConstant('{app}\') + Name;
   Result := not FileExists(Path);
   if Result then
     exit;
@@ -117,43 +174,19 @@ begin
   end;
 end;
 
-// Called before each file. A Tangle that is opened meanwhile is gone in a moment,
-// but Setup only waits 4 s for a file and then stops half way, which leaves a mix
-// of two versions. A file in use can't be replaced or deleted, but it can be
-// given another name.
-procedure MakeWay;
-var
-  Path: String;
-begin
-  if not Updating then
-    exit;
-  Path := ExpandConstant(CurrentFilename);
-  // A launch that ends at once has nothing open in the folders below, and
-  // ClearWay does not look there.
-  if (CompareText(ExtractFileDir(Path), ExpandConstant('{app}')) = 0) and not IsFree(Path) then
-  begin
-    DeleteFile(Path + '.before-update');
-    if RenameFile(Path, Path + '.before-update') then
-      Log('In use, and moved aside: ' + Path);
-  end;
-end;
-
-// Deletes what was moved aside, or moves it back if nothing came in its place.
-// False when some of it is still in use, and stays.
+// Deletes both versions' folders beside the program. False when somebody still
+// runs from one, which then stays.
 function ClearWay: Boolean;
 var
-  Folder, Path: String;
+  App: String;
   Found: TFindRec;
 begin
-  Result := True;
-  Folder := ExpandConstant('{app}\');
-  if FindFirst(Folder + '*.before-update', Found) then
+  App := ExpandConstant('{app}\');
+  Result := not DirExists(App + 'new-version') or DelTree(App + 'new-version', True, True, True);
+  if FindFirst(App + 'old-version-*', Found) then
   try
     repeat
-      Path := Folder + ChangeFileExt(Found.Name, '');
-      if not FileExists(Path) then
-        RenameFile(Folder + Found.Name, Path)
-      else if not DeleteFile(Folder + Found.Name) then
+      if not DelTree(App + Found.Name, True, True, True) then
         Result := False;
     until not FindNext(Found);
   finally
@@ -161,19 +194,103 @@ begin
   end;
 end;
 
+// Names all files in the folder Root + Sub, from Root on.
+procedure ListFiles(const Root, Sub: String; Files: TStringList);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(Root + Sub + '*', Found) then
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+        Files.Add(Sub + Found.Name)
+      else if (Found.Name <> '.') and (Found.Name <> '..') then
+        ListFiles(Root, Sub + Found.Name + '\', Files);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// Puts one new file in the place of the old one, which goes to the folder Old. A
+// file in use can't be replaced or deleted, but it can be moved. Somebody may
+// open one in between, or a virus scanner keep it: that ends, so it goes round
+// again, 120 times 250 ms, which make 30 s.
+function Swap(const App, New, Old, Name: String): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := False;
+  ForceDirectories(ExtractFileDir(App + Name));
+  ForceDirectories(ExtractFileDir(Old + Name));
+  for Tries := 0 to 120 do
+  begin
+    if Tries > 0 then
+      Sleep(250);
+    if not FileExists(App + Name) or RenameFile(App + Name, Old + Name) then
+    begin
+      Result := RenameFile(New + Name, App + Name);
+      if Result then
+        exit;
+      if FileExists(Old + Name) then
+        RenameFile(Old + Name, App + Name);
+    end;
+  end;
+end;
+
+// All of the new version, or none of it.
+procedure PutInPlace;
+var
+  App, New, Old: String;
+  Files: TStringList;
+  I, Done: Integer;
+begin
+  App := ExpandConstant('{app}\');
+  New := App + 'new-version\';
+  // One that somebody still runs from can be there.
+  I := 1;
+  while DirExists(App + 'old-version-' + IntToStr(I)) do
+    I := I + 1;
+  Old := App + 'old-version-' + IntToStr(I) + '\';
+  Files := TStringList.Create;
+  try
+    ListFiles(New, '', Files);
+    Done := 0;
+    while (Done < Files.Count) and Swap(App, New, Old, Files[Done]) do
+      Done := Done + 1;
+    if Done < Files.Count then
+    begin
+      Log('Going back to the old version, this could not be replaced: ' + Files[Done]);
+      for I := Done - 1 downto 0 do
+        if RenameFile(App + Files[I], New + Files[I]) and FileExists(Old + Files[I]) then
+          RenameFile(Old + Files[I], App + Files[I]);
+    end
+    else
+      Log('All in place: ' + IntToStr(Done));
+  finally
+    Files.Free;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if Updating and (CurStep = ssPostInstall) then
+    PutInPlace;
+end;
+
 // Tangle may still be closing, or a second one may be running from the same
-// folder. Giving up here ends the update before any file has changed, where
-// failing later would leave a mix of old and new.
+// folder. Giving up here ends the update before any file has changed.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Tries: Integer;
+  Free, Total: Int64;
 begin
   Result := '';
   if not Updating then
     exit;
   // 120 waits of 250 ms make 30 s.
   Tries := 0;
-  while not (IsFree(ExpandConstant('{app}\tangle.exe')) and IsFree(ExpandConstant('{app}\libcef.dll'))) do
+  while not (IsFree('tangle.exe') and IsFree('libcef.dll')) do
   begin
     if Tries = 120 then
     begin
@@ -184,6 +301,10 @@ begin
     Tries := Tries + 1;
   end;
   ClearWay;
+  // Setup only looks at this when a person runs it. Both versions are there for a
+  // moment, and the 50 MB are for what files take up beyond their size.
+  if GetSpaceOnDisk64(ExpandConstant('{app}'), Free, Total) and (Free < {#Size} + 50000000) then
+    Result := 'There is not enough room for the new version.';
 end;
 
 // Tangle comes back whether or not the update worked, if it closed itself to be
@@ -194,7 +315,8 @@ var
   Open: Boolean;
   Code, Tries: Integer;
 begin
-  if not Updating then
+  // Without the mutex, this one has done nothing and is not waited for.
+  if not Updating or (AtWork = 0) then
     exit;
   // One that still runs from a file that was moved aside is the old version. It
   // has to find the mutex when it gets to looking, or it would open. 40 waits of
@@ -214,8 +336,7 @@ begin
   Open := (ExpandConstant('{param:relaunch|0}') = '1') or FileExists(Wanted);
   // Between that look and this, a launch can still have written the file. One
   // that writes it later finds the mutex gone, and opens by itself.
-  if AtWork <> 0 then
-    CloseHandle(AtWork);
+  CloseHandle(AtWork);
   if not (Open or FileExists(Wanted)) then
     exit;
   DeleteFile(Wanted);

@@ -460,7 +460,7 @@ fn merge(shared: &mut Record, before: &Record, after: &Record, worked: bool) {
 
 /// The version waiting to be switched to. One the running version has caught up
 /// with is left over from the switch to it.
-fn waiting_version(record: &Record, running: Version) -> Option<Version> {
+pub(super) fn waiting_version(record: &Record, running: Version) -> Option<Version> {
     record.waiting.as_ref()?.release.version.parse().ok().filter(|version| *version > running)
 }
 

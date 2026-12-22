@@ -360,7 +360,7 @@ switch ($What) {
 exit 0
 PS
     as_written powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(backslashes "$work/windows.ps1")" \
-      "$1" "${2:--}" "$(backslashes "${app:--}")" | tr -d '\r'
+      "$1" "${2:-none}" "$(backslashes "${app:-none}")" | tr -d '\r'
   }
 
   screen() { :; }
@@ -404,7 +404,7 @@ PS
   switch_done() { until_true 120 none_installing || die "The installer does not end."; }
 
   # Besides what was installed, which is Chromium's business.
-  beside() { ls -A "$(dirname "$app")" | grep -E '^(is-.*\.tmp|\.tangle.*|.*\.before-update)$' || true; }
+  beside() { ls -A "$(dirname "$app")" | grep -E '^(is-.*\.tmp|new-version|old-version-.*)$' || true; }
 
   # The installer that opened the new version can still have been running at its
   # first frame.
@@ -748,8 +748,8 @@ back_twice() { [ "$(times_logged "first frame of $1")" = 2 ]; }
 
 main() {
   [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand|cmd-q|in-between]"
-  old="$(realpath "$1")"
-  new="$(realpath "$2")"
+  old="$(whole "$(realpath "$1")")"
+  new="$(whole "$(realpath "$2")")"
   local name="${3:-restart}"
   declare -F "case_$name" > /dev/null || die "There is no case called $name."
   [ -f "${UPDATE_TEST_KEY:-}" ] || die "UPDATE_TEST_KEY has to name the secret key's file."

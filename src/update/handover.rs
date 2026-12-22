@@ -72,15 +72,16 @@ pub enum Place {
 /// can pass this launch on to it. One that is closing is waited for, but not for
 /// longer than `patience`. An error is a folder that can't be locked.
 pub fn take(file: &Path, patience: Duration) -> std::io::Result<Place> {
-    take_on(file, patience, cfg!(windows))
+    take_on(file, patience, OPENING, cfg!(windows))
 }
 
-fn take_on(file: &Path, patience: Duration, windows: bool) -> std::io::Result<Place> {
+fn take_on(file: &Path, patience: Duration, opening: Duration, windows: bool) -> std::io::Result<Place> {
     let open = |file: &Path| File::options().create(true).truncate(false).read(true).write(true).open(file);
     let word_file = if windows { file.with_extension("word") } else { file.to_path_buf() };
     let lock = Lock { held: open(file)?, word: if windows { Some(open(&word_file)?) } else { None } };
     let started = Instant::now();
     let mut late = false;
+    let mut last: Option<(Vec<u8>, Instant)> = None;
     loop {
         match lock.held.try_lock() {
             // The word stays: this one won't stay open either, and others that
@@ -95,23 +96,30 @@ fn take_on(file: &Path, patience: Duration, windows: bool) -> std::io::Result<Pl
         }
         let word = std::fs::read(&word_file).unwrap_or_else(|_| Word::Open.text().into());
         let is = |other: Word| word == other.text().as_bytes();
-        let limit = if is(Word::Closing) {
+        // Since when it says so. One that opens after a long close gets as much
+        // time as any other.
+        let since = match &last {
+            Some((before, since)) if *before == word => *since,
+            _ => Instant::now(),
+        };
+        let (waited, limit) = if is(Word::Closing) {
             // On Windows the installer replaces nothing before every Tangle has
             // ended. What this process was started from is still what is installed,
             // and it opens like any other launch.
             late = !windows;
-            patience
+            (started.elapsed(), patience)
         } else if late {
             return Ok(Place::Late(None));
         } else if is(Word::Open) {
             return Ok(Place::Taken);
         } else {
             // Opening, or locked just now and with no word in it yet.
-            patience.min(OPENING)
+            (since.elapsed(), patience.min(opening))
         };
-        if started.elapsed() >= limit {
+        if waited >= limit {
             return Ok(Place::Taken);
         }
+        last = Some((word, since));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -332,7 +340,7 @@ mod tests {
         let folder = Folder::new("windows-word");
         let file = folder.updates().join("running.lock");
         let first = loop {
-            if let Place::Ours(first) = take_on(&file, Duration::ZERO, true).unwrap() {
+            if let Place::Ours(first) = take_on(&file, Duration::ZERO, OPENING, true).unwrap() {
                 break first;
             }
         };
@@ -340,7 +348,7 @@ mod tests {
         assert_eq!((word().as_str(), std::fs::metadata(&file).unwrap().len()), ("opening", 0));
         first.say(Word::Closing);
         std::thread::scope(|scope| {
-            let second = scope.spawn(|| take_on(&file, LONG, true).unwrap());
+            let second = scope.spawn(|| take_on(&file, LONG, OPENING, true).unwrap());
             std::thread::sleep(Duration::from_millis(150));
             assert!(!second.is_finished());
             drop(first);
@@ -348,13 +356,48 @@ mod tests {
             assert_eq!(word(), "opening");
             // Another one was quicker: it is given the time to open.
             second.say(Word::Closing);
-            let third = scope.spawn(|| take_on(&file, LONG, true).unwrap());
+            let third = scope.spawn(|| take_on(&file, LONG, OPENING, true).unwrap());
             std::thread::sleep(Duration::from_millis(150));
             second.say(Word::Opening);
             std::thread::sleep(Duration::from_millis(150));
             assert!(!third.is_finished());
             second.say(Word::Open);
             assert!(matches!(third.join().unwrap(), Place::Taken));
+        });
+    }
+
+    /// Several launches wait for a slow close, and the quickest of them gets the
+    /// lock first. The others give it all of the time to open.
+    #[test]
+    fn a_long_close_takes_nothing_from_the_time_to_open() {
+        const SHORT: Duration = Duration::from_millis(600);
+        let folder = Folder::new("long-close");
+        let file = folder.updates().join("running.lock");
+        let first = loop {
+            if let Place::Ours(first) = take_on(&file, Duration::ZERO, SHORT, true).unwrap() {
+                break first;
+            }
+        };
+        std::thread::scope(|scope| {
+            first.say(Word::Closing);
+            let second = scope.spawn(|| take_on(&file, LONG, SHORT, true).unwrap());
+            std::thread::sleep(SHORT + Duration::from_millis(200));
+            first.say(Word::Opening);
+            std::thread::sleep(Duration::from_millis(200));
+            drop(first);
+            let Place::Ours(second) = second.join().unwrap() else { panic!("left without waiting") };
+
+            // One that hangs while opening still keeps nobody out for long.
+            second.say(Word::Closing);
+            let third = scope.spawn(|| {
+                let started = Instant::now();
+                (take_on(&file, LONG, SHORT, true).unwrap(), started.elapsed())
+            });
+            std::thread::sleep(SHORT);
+            second.say(Word::Opening);
+            let (third, took) = third.join().unwrap();
+            assert!(matches!(third, Place::Taken));
+            assert!(took >= SHORT * 2 && took < LONG, "{took:?}");
         });
     }
 

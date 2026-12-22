@@ -205,6 +205,18 @@ impl Record {
         Some(waiting)
     }
 
+    /// Undoes `begin`, when something else was at work and no file was touched.
+    pub fn not_begun(&mut self) {
+        if let Some(attempt) = self.attempt.take()
+            && let Some(tries) = self.tries.get_mut(&attempt.version)
+        {
+            *tries -= 1;
+            if *tries == 0 {
+                self.tries.remove(&attempt.version);
+            }
+        }
+    }
+
     /// The first frame is drawn, so the running version works. Returns it when
     /// this was its first time.
     pub fn opened(&mut self, running: Version, program: &Path) -> Option<Version> {

@@ -24,6 +24,8 @@
 #   second    started again while open: nothing is switched
 #   broken    a new version that never draws a frame: the third launch is the
 #             old version again
+#   by-hand   somebody puts the new version over the file while the old one is
+#             open with an update ready: it is left as it is, and opens
 #
 # On Linux it brings its own screen (Xvfb). With APPIMAGE_EXTRACT_AND_RUN=1 the
 # AppImage unpacks itself to run, for machines without FUSE.
@@ -347,6 +349,24 @@ case_second() {
   [ "$(times_logged "switch")" = 0 ] || die "Something was switched."
 }
 
+case_by-hand() {
+  publish "$new"
+  launch
+  expect "$published is ready"
+  # As a file manager does it. A program that runs can't be written into.
+  cp "$new" "$app.copy"
+  chmod 755 "$app.copy"
+  mv "$app.copy" "$app"
+  close_window
+  expect_closed
+  expect "not switching, $published is installed by now"
+  launch
+  expect "first frame of $published"
+  expect_installed "$new"
+  [ ! -e "$data/updates/old" ] || die "The new version was kept as the old one."
+  expect_same_board
+}
+
 case_broken() {
   local first
   first="$(version_of "$old")"
@@ -372,7 +392,7 @@ case_broken() {
 back_twice() { [ "$(times_logged "first frame of $1")" = 2 ]; }
 
 main() {
-  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken]"
+  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand]"
   old="$(realpath "$1")"
   new="$(realpath "$2")"
   local name="${3:-restart}"

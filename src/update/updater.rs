@@ -6,7 +6,7 @@ use super::install::{self, Install};
 use super::manifest::{Release, Version};
 use super::record::{self, Record};
 use super::switch::{self, Program};
-use super::{Note, Status};
+use super::{Note, Status, handover};
 use crate::store::now_secs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -490,9 +490,12 @@ fn remove_parts(dir: &Path) {
     remove_where(dir, |path| path.extension().is_some_and(|e| e == "part"));
 }
 
-/// Empties the folder but for what is kept between updates.
+/// Empties the folder but for what is kept between updates, and what another
+/// launch has left a moment ago for this one to open.
 fn clear(dir: &Path) {
-    remove_where(dir, |path| !path.ends_with("record.json") && !path.ends_with("log.txt"));
+    remove_where(dir, |path| {
+        !path.ends_with("record.json") && !path.ends_with("log.txt") && !handover::is_left(path)
+    });
 }
 
 fn remove_where(dir: &Path, unwanted: impl Fn(&Path) -> bool) {
@@ -971,6 +974,22 @@ mod tests {
         assert_eq!(updater.note(NOW), None);
         // The half that went with the rest is asked for again, and not in a day.
         assert!(updater.due(NOW).is_some());
+    }
+
+    /// A launch that waited for the switch can leave its address as late as this.
+    #[test]
+    fn a_first_frame_leaves_what_others_asked_for() {
+        let folder = Folder::new("keeps-addresses");
+        let install = folder.install();
+        let attempt = Attempt { version: "2.2.0".into(), program: install.program(), old: None, starts: 1 };
+        let updater = folder.updater();
+        updater.lock().record.attempt = Some(attempt);
+        let left = handover::Asked { args: vec!["https://a.example".into()], cwd: "/".into(), at: NOW };
+        handover::leave(&folder.updates(), left.clone()).unwrap();
+        folder.put("old");
+        updater.first_frame();
+        assert!(!folder.updates().join("old").exists());
+        assert_eq!(handover::collect(&folder.updates(), NOW), [left]);
     }
 
     #[test]

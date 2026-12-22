@@ -131,7 +131,7 @@ pub fn at_launch(args: &[String]) -> bool {
 
     let cwd = std::env::current_dir().unwrap_or_default();
     let asked = Asked { args: args.to_vec(), cwd, at: now_secs() };
-    if let Err(error) = handover::leave(&record::dir(), asked.clone()) {
+    if let Err(error) = handover::leave(&record::dir(), asked) {
         log(&format!("could not pass on what to open: {error}"));
     }
     drop(ours);
@@ -144,7 +144,7 @@ pub fn at_launch(args: &[String]) -> bool {
         // and the next launch goes on from there.
         Err(error) => {
             log(&format!("opening this one instead: {error}"));
-            handover::take_back(&record::dir(), &asked);
+            handover::take_back(&record::dir());
             hold_lock();
             false
         }
@@ -247,10 +247,9 @@ pub fn stop() {
     say(Word::Closing);
 }
 
-/// The last thing Tangle does, once everything is saved and Chromium has let go
+/// The last thing Tangle does, after `stop` and once everything is saved and Chromium has let go
 /// of its profile: a new Tangle would otherwise hand itself over to this one.
 pub fn on_quit() {
-    stop();
     let install = install::which(&Surroundings::now());
     if let Some(updater) = UPDATER.get() {
         updater.switch(&Installed::new(&install, Version::running()));

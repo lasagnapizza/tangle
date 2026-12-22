@@ -11,7 +11,7 @@ use super::{Status, fetch};
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
     sync::atomic::{AtomicU32, Ordering},
     sync::mpsc::Receiver,
@@ -149,17 +149,21 @@ pub(super) fn version_of(file: &Path, limit: Duration, go_on: &dyn Fn() -> bool)
     super::updater::remove(&home);
     let status = ended?;
 
-    // Not for ever: an AppImage's mount can hold on to the other end.
-    let text = |output: Option<Receiver<String>>| {
-        output.and_then(|output| output.recv_timeout(Duration::from_secs(5)).ok()).unwrap_or_default()
-    };
-    let said = text(said);
-    if status.success()
-        && let Some(version) = said.lines().find_map(a_version)
-    {
-        return Ok(version);
+    // All of it is written by now, but the end may not come: an AppImage's mount
+    // can hold on to the other side. So line by line, and not for ever.
+    let until = Instant::now() + Duration::from_secs(5);
+    let next = |output: &Receiver<String>| output.recv_timeout(until.saturating_duration_since(Instant::now())).ok();
+    let mut words = Vec::new();
+    while let Some(line) = said.as_ref().and_then(next) {
+        if status.success()
+            && let Some(version) = a_version(&line)
+        {
+            return Ok(version);
+        }
+        words.push(line);
     }
-    let words = format!("{said} {}", text(complained)).split_whitespace().collect::<Vec<_>>().join(" ");
+    words.extend(std::iter::from_fn(|| complained.as_ref().and_then(next)));
+    let words = words.iter().flat_map(|line| line.split_whitespace()).collect::<Vec<_>>().join(" ");
     Err(format!("--version ended with {status} and no version: {words}"))
 }
 
@@ -169,14 +173,20 @@ fn a_version(line: &str) -> Option<Version> {
     line.trim().parse().ok().filter(|version: &Version| version.to_string() == line.trim())
 }
 
-/// Reads what a program writes, so that it never waits for room to write more.
+/// Reads what a program writes, so that it never waits for room to write more,
+/// and passes on each line as it comes.
 #[cfg(target_os = "linux")]
-fn read_aside(output: impl std::io::Read + Send + 'static) -> Receiver<String> {
+fn read_aside(output: impl Read + Send + 'static) -> Receiver<String> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::take(output, 16 * 1024).read_to_end(&mut bytes);
-        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+        let mut output = BufReader::new(output.take(16 * 1024));
+        let mut line = Vec::new();
+        while output.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+            if sender.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                break;
+            }
+            line.clear();
+        }
     });
     receiver
 }
@@ -504,6 +514,16 @@ pub(super) mod tests {
         let home = std::fs::read_to_string(home).unwrap();
         assert!(home.contains("tangle-asked-") && !std::path::Path::new(home.trim()).exists());
         assert!(run("echo 2.3.0; echo no such library >&2; exit 1").unwrap_err().contains("no such library"));
+    }
+
+    /// An AppImage's mount can outlive the program and hold on to its output.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trial_run_is_over_when_the_version_is_said() {
+        let started = Instant::now();
+        let answer = try_script("held-pipe", "sleep 15 & echo 2.3.0", Duration::from_secs(20), &|| true);
+        assert_eq!(answer, Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     }
 
     #[cfg(target_os = "linux")]

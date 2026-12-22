@@ -31,10 +31,12 @@ pub enum Word {
 }
 
 impl Word {
+    /// All of one length, so that each covers the one before and the file never
+    /// has to be emptied: read at that moment, it would say nothing.
     fn text(self) -> &'static str {
         match self {
             Word::Opening => "opening",
-            Word::Open => "",
+            Word::Open => "open   ",
             Word::Closing => "closing",
         }
     }
@@ -42,8 +44,8 @@ impl Word {
 
 impl Lock {
     pub fn say(&self, word: Word) {
-        // Without the word, others take this one for an open Tangle.
-        let _ = self.0.set_len(0);
+        // Without the word, others take this one for an open Tangle, some at
+        // once and some after a while.
         let _ = (&self.0).rewind();
         let _ = (&self.0).write_all(word.text().as_bytes());
     }
@@ -80,16 +82,18 @@ pub fn take(file: &Path, patience: Duration) -> std::io::Result<Place> {
             Err(TryLockError::Error(error)) => return Err(error),
         }
         // Windows lets nobody else read a locked file, so there it never waits.
-        let word = std::fs::read_to_string(file).unwrap_or_default();
-        let limit = if word == Word::Closing.text() {
+        let word = std::fs::read(file).unwrap_or_else(|_| Word::Open.text().into());
+        let is = |other: Word| word == other.text().as_bytes();
+        let limit = if is(Word::Closing) {
             late = true;
             patience
         } else if late {
             return Ok(Place::Late(None));
-        } else if word == Word::Opening.text() {
-            patience.min(OPENING)
-        } else {
+        } else if is(Word::Open) {
             return Ok(Place::Taken);
+        } else {
+            // Opening, or locked just now and with no word in it yet.
+            patience.min(OPENING)
         };
         if started.elapsed() >= limit {
             return Ok(Place::Taken);
@@ -112,46 +116,47 @@ fn addresses(asked: &Asked) -> Vec<String> {
     asked.args.iter().filter(|arg| !arg.starts_with('-') && !arg.trim().is_empty()).cloned().collect()
 }
 
-fn asked_file(dir: &Path) -> PathBuf {
-    dir.join("launch.json")
+/// Whether a file in the updates folder is what a launch left, for the next one
+/// with a window to read and delete.
+pub fn is_left(file: &Path) -> bool {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    name.starts_with("launch-") && name.ends_with(".json")
 }
 
-fn read(dir: &Path, now: u64) -> Vec<Asked> {
-    let text = std::fs::read_to_string(asked_file(dir)).unwrap_or_default();
-    let mut all: Vec<Asked> = serde_json::from_str(&text).unwrap_or_default();
-    all.retain(|asked| asked.at.abs_diff(now) <= FRESH);
-    all
+/// One for each launch, since several can leave something at the same moment.
+fn file_of(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("launch-{pid}.json"))
 }
 
-fn write(dir: &Path, all: &[Asked]) -> std::io::Result<()> {
-    store::write_atomic(&asked_file(dir), &serde_json::to_string(all)?)
+/// Leaves what this launch was asked for to the next one that opens a window.
+/// Nothing asked is nothing left.
+pub fn leave(dir: &Path, asked: Asked) -> std::io::Result<()> {
+    leave_as(dir, std::process::id(), asked)
 }
 
-/// Leaves what this launch was asked for to the next one that opens a window,
-/// after what others have left there. Nothing asked is nothing left.
-pub fn leave(dir: &Path, mut asked: Asked) -> std::io::Result<()> {
+fn leave_as(dir: &Path, pid: u32, mut asked: Asked) -> std::io::Result<()> {
     asked.args = addresses(&asked);
     if asked.args.is_empty() {
         return Ok(());
     }
-    let mut all = read(dir, asked.at);
-    all.push(asked);
-    write(dir, &all)
+    store::write_atomic(&file_of(dir, pid), &serde_json::to_string(&asked)?)
 }
 
 /// Undoes `leave`, for a launch that opens a window itself after all.
-pub fn take_back(dir: &Path, asked: &Asked) {
-    let (mut all, args) = (read(dir, asked.at), addresses(asked));
-    if let Some(ours) = all.iter().rposition(|other| other.args == args && other.cwd == asked.cwd) {
-        all.remove(ours);
-        let _ = if all.is_empty() { std::fs::remove_file(asked_file(dir)) } else { write(dir, &all) };
-    }
+pub fn take_back(dir: &Path) {
+    let _ = std::fs::remove_file(file_of(dir, std::process::id()));
 }
 
-/// What was left, once.
+/// What was left, once, in the order it was asked for.
 pub fn collect(dir: &Path, now: u64) -> Vec<Asked> {
-    let all = read(dir, now);
-    let _ = std::fs::remove_file(asked_file(dir));
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut all = Vec::new();
+    for file in files.filter(|file| is_left(file)) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_file(&file);
+        all.extend(serde_json::from_str(&text).ok().filter(|asked: &Asked| asked.at.abs_diff(now) <= FRESH));
+    }
+    all.sort_by_key(|asked| asked.at);
     all
 }
 
@@ -162,22 +167,27 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(20);
 
-    fn lock(place: std::io::Result<Place>) -> Lock {
-        match place.unwrap() {
-            Place::Ours(lock) => lock,
-            _ => panic!("not at once"),
+    /// Takes a lock that nobody has. Not always at once: a program that another
+    /// test starts holds on to everything open here until it runs.
+    fn lock(file: &Path) -> Lock {
+        for _ in 0..500 {
+            if let Place::Ours(lock) = take(file, Duration::ZERO).unwrap() {
+                return lock;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        panic!("somebody has it");
     }
 
     #[test]
     fn the_second_one_knows_it_is_not_alone() {
         let folder = Folder::new("second");
         let file = folder.updates().join("running.lock");
-        let first = lock(take(&file, LONG));
+        let first = lock(&file);
         first.say(Word::Open);
         assert!(matches!(take(&file, LONG).unwrap(), Place::Taken));
         drop(first);
-        lock(take(&file, LONG));
+        lock(&file);
     }
 
     /// Windows lets nobody else read a file that is locked.
@@ -186,7 +196,7 @@ mod tests {
     fn one_that_is_closing_is_waited_for() {
         let folder = Folder::new("closing-word");
         let file = folder.updates().join("running.lock");
-        let first = lock(take(&file, LONG));
+        let first = lock(&file);
         first.say(Word::Closing);
         assert!(matches!(take(&file, Duration::from_millis(120)).unwrap(), Place::Taken));
         // It stayed open after all.
@@ -215,7 +225,7 @@ mod tests {
     fn one_that_is_opening_gets_the_time_to() {
         let folder = Folder::new("opening-word");
         let file = folder.updates().join("running.lock");
-        let first = lock(take(&file, LONG));
+        let first = lock(&file);
         std::thread::scope(|scope| {
             let second = scope.spawn(|| (take(&file, LONG).unwrap(), Instant::now()));
             std::thread::sleep(Duration::from_millis(150));
@@ -241,7 +251,7 @@ mod tests {
     fn nobody_who_waited_takes_another_for_an_open_one() {
         let folder = Folder::new("many-waiting");
         let file = folder.updates().join("running.lock");
-        let first = lock(take(&file, LONG));
+        let first = lock(&file);
         first.say(Word::Closing);
         std::thread::scope(|scope| {
             let hold = || {
@@ -256,7 +266,7 @@ mod tests {
         });
 
         // The new version was quicker, and has it now.
-        let first = lock(take(&file, LONG));
+        let first = lock(&file);
         first.say(Word::Closing);
         std::thread::scope(|scope| {
             let late = scope.spawn(|| take(&file, LONG).unwrap());
@@ -266,33 +276,88 @@ mod tests {
         });
     }
 
+    /// Whoever reads while a word is written gets a word, or it would take one
+    /// that is closing for one with a window.
+    #[cfg(unix)]
+    #[test]
+    fn a_word_is_never_seen_half_written() {
+        let folder = Folder::new("whole-word");
+        let file = folder.updates().join("running.lock");
+        let holder = lock(&file);
+        holder.say(Word::Closing);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..20_000 {
+                    holder.say(Word::Closing);
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "closing");
+            }
+        });
+        // The lock is taken an instant before the first word is there.
+        std::fs::write(&file, "").unwrap();
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| take(&file, LONG).unwrap());
+            std::thread::sleep(Duration::from_millis(150));
+            holder.say(Word::Closing);
+            std::thread::sleep(Duration::from_millis(150));
+            drop(holder);
+            assert!(matches!(second.join().unwrap(), Place::Late(Some(_))));
+        });
+    }
+
     #[test]
     fn a_word_left_by_a_dead_one_means_nothing() {
         let folder = Folder::new("dead-word");
         let file = folder.updates().join("running.lock");
         std::fs::write(&file, "closing").unwrap();
-        let ours = lock(take(&file, LONG));
+        let ours = lock(&file);
         #[cfg(unix)]
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "opening");
         ours.say(Word::Open);
         drop(ours);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "open");
+    }
+
+    fn asked(args: &[&str], cwd: &str, at: u64) -> Asked {
+        Asked { args: args.iter().map(|a| a.to_string()).collect(), cwd: cwd.into(), at }
     }
 
     #[test]
     fn addresses_survive_a_switch() {
         let folder = Folder::new("addresses");
         let updates = folder.updates();
-        let asked = |args: &[&str], cwd: &str| {
-            Asked { args: args.iter().map(|a| a.to_string()).collect(), cwd: cwd.into(), at: NOW }
-        };
-        leave(&updates, asked(&["https://a.example", "notes/page.html"], "/home/me")).unwrap();
-        // Two started during one switch.
-        leave(&updates, asked(&["b.html"], "/tmp")).unwrap();
-        let both = [asked(&["https://a.example", "notes/page.html"], "/home/me"), asked(&["b.html"], "/tmp")];
-        assert_eq!(collect(&updates, NOW + 5), both);
+        // Two started during one switch, and the later one was quicker to write.
+        let first = asked(&["https://a.example", "notes/page.html"], "/home/me", NOW);
+        let second = asked(&["b.html"], "/tmp", NOW + 1);
+        leave_as(&updates, 7, second.clone()).unwrap();
+        leave_as(&updates, 8, first.clone()).unwrap();
+        assert_eq!(collect(&updates, NOW + 5), [first, second]);
         assert_eq!(collect(&updates, NOW + 5), []);
         assert!(folder.names().is_empty());
+    }
+
+    /// Those that waited all find the new version open at the same moment.
+    #[test]
+    fn addresses_left_at_the_same_moment_all_arrive() {
+        let folder = Folder::new("same-moment");
+        let updates = folder.updates();
+        for _ in 0..20 {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for pid in 0..8 {
+                    let (updates, start) = (&updates, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        leave_as(updates, pid, asked(&[&pid.to_string()], "/", NOW)).unwrap();
+                    });
+                }
+            });
+            assert_eq!(collect(&updates, NOW).len(), 8);
+        }
     }
 
     #[test]
@@ -303,7 +368,7 @@ mod tests {
             assert_eq!(collect(&folder.updates(), now), []);
             assert!(folder.names().is_empty());
         }
-        std::fs::write(folder.updates().join("launch.json"), "{").unwrap();
+        std::fs::write(folder.updates().join("launch-7.json"), "{").unwrap();
         assert_eq!(collect(&folder.updates(), NOW), []);
         assert!(folder.names().is_empty());
     }
@@ -319,10 +384,9 @@ mod tests {
     fn a_launch_that_opens_after_all_takes_its_own_back() {
         let folder = Folder::new("take-back");
         let updates = folder.updates();
-        let asked = |arg: &str| Asked { args: vec!["--flag".into(), arg.into()], cwd: "/".into(), at: NOW };
-        leave(&updates, asked("a")).unwrap();
-        leave(&updates, asked("b")).unwrap();
-        take_back(&updates, &asked("b"));
-        assert_eq!(collect(&updates, NOW), [Asked { args: vec!["a".into()], ..asked("a") }]);
+        leave_as(&updates, 7, asked(&["a"], "/", NOW)).unwrap();
+        leave(&updates, asked(&["b"], "/", NOW)).unwrap();
+        take_back(&updates);
+        assert_eq!(collect(&updates, NOW), [asked(&["a"], "/", NOW)]);
     }
 }

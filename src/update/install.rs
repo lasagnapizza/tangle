@@ -92,7 +92,8 @@ pub fn stuck(install: &Install) -> Option<Stuck> {
     // An AppImage and a bundle are swapped by renaming, which takes writing to
     // the folder that holds them. The installer writes into the program's own.
     let folder = match install {
-        Install::AppImage(file) => file.parent()?,
+        // That of the file itself: started through a link, the link stays.
+        Install::AppImage(file) => &real(file).parent()?.to_path_buf(),
         Install::Mac(app) => return mac_stuck(app, can_write(app.parent()?)),
         Install::Windows(folder) => folder,
         Install::ByHand => return None,
@@ -308,5 +309,26 @@ mod tests {
         let applications = Path::new("/Applications/Tangle Browser.app");
         assert_eq!(mac_stuck(applications, true), None);
         assert_eq!(mac_stuck(applications, false), Some(Stuck::ReadOnly));
+    }
+
+    /// A link in a folder of one's own to a program that only an administrator
+    /// can replace, and the other way round. The program is what is replaced.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_does_not_hide_where_the_file_is() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = Folder::new("link");
+        let (open, closed) = (folder.0.join("open"), folder.0.join("closed"));
+        for (place, other) in [(&open, &closed), (&closed, &open)] {
+            fs::create_dir_all(place).unwrap();
+            fs::create_dir_all(other).unwrap();
+            fs::write(place.join("Tangle.AppImage"), "").unwrap();
+            symlink(place.join("Tangle.AppImage"), other.join("link")).unwrap();
+        }
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o555)).unwrap();
+        let from_open = stuck(&Install::AppImage(open.join("link")));
+        let from_closed = stuck(&Install::AppImage(closed.join("link")));
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((from_open, from_closed), (Some(Stuck::ReadOnly), None));
     }
 }

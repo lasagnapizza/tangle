@@ -5,7 +5,7 @@ use super::check::{RELEASES, Releases, Source, check, stays_until};
 use super::install::{self, Install};
 use super::manifest::{Release, Version};
 use super::record::{self, Record};
-use super::switch::{self, Swap};
+use super::switch::{self, Program};
 use super::{Note, Status};
 use crate::store::now_secs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -359,7 +359,7 @@ impl Updater {
         self.log(&format!("first frame of {}", self.running));
         let mut state = self.lock();
         let waiting = state.record.waiting.clone();
-        let opened = state.record.opened(self.running);
+        let opened = state.record.opened(self.running, &self.install.program());
         if opened.is_some() {
             state.updated = opened;
             if state.record.waiting.is_some() || state.record.partial {
@@ -392,7 +392,7 @@ impl Updater {
 
     /// Puts what is waiting in the place of the running version, if anything is
     /// and may be. For the end of a session, after `stop`.
-    pub(super) fn switch(&self, swap: &Swap) {
+    pub(super) fn switch(&self, program: &dyn Program) {
         let log = |line: &str| self.log(&format!("on quitting {}: {line}", self.running));
         let mut state = self.lock();
         let record = &mut state.record;
@@ -412,12 +412,19 @@ impl Updater {
         if !state.enabled {
             return log("not switching, updates are off");
         }
-        let Some(waiting) = state.record.begin() else {
+        // Whatever else is there was put there by hand or by a Tangle with
+        // another data folder. It is not the old version, and not to be replaced.
+        match program.version() {
+            Ok(version) if version == self.running => {}
+            Ok(version) => return log(&format!("not switching, {version} is installed by now")),
+            Err(why) => return log(&format!("not switching, the installed one doesn't say its version: {why}")),
+        }
+        let Some(waiting) = state.record.begin(&self.install.program()) else {
             return log("not switching, that version failed too often");
         };
         let started = Instant::now();
         let version = &waiting.release.version;
-        log(&match switch::switch(&self.dir, &mut state.record, &waiting, swap) {
+        log(&match switch::switch(&self.dir, &mut state.record, &waiting, program) {
             Ok(()) => format!("switched to {version} in {} ms", started.elapsed().as_millis()),
             Err(why) => format!("could not switch to {version}: {why}"),
         });
@@ -700,7 +707,7 @@ mod tests {
             state.record.last_note = 7;
             state.record.stuck_noted = "2.3.9".into();
             state.record.tries.insert("2.3.0".into(), 2);
-            state.record.attempt = Some(Attempt { version: "2.3.0".into(), old: None, starts: 1 });
+            state.record.attempt = Some(Attempt { version: "2.3.0".into(), program: folder.install().program(), old: None, starts: 1 });
             drop(state);
             assert_eq!(updater.note(NOW), Some(Note::Stale));
             Err("cut off".into())
@@ -947,7 +954,7 @@ mod tests {
     fn a_first_frame_after_an_update_clears_up() {
         let folder = Folder::new("clears-up");
         let mut record = Record { waiting: Some(folder.waiting("2.2.0")), last_ok: NOW, ..Record::default() };
-        record.begin();
+        record.begin(&folder.install().program());
         (record.last_try, record.partial) = (NOW, true);
         record.save(&folder.updates()).unwrap();
         folder.put("old");
@@ -969,7 +976,7 @@ mod tests {
     #[test]
     fn a_first_frame_that_clears_up_ends_a_check_under_way() {
         let folder = Folder::new("ends-check");
-        let attempt = Attempt { version: "2.2.0".into(), old: None, starts: 1 };
+        let attempt = Attempt { version: "2.2.0".into(), program: folder.install().program(), old: None, starts: 1 };
         Record { attempt: Some(attempt), last_ok: NOW, ..Record::default() }.save(&folder.updates()).unwrap();
         let updater = folder.updater();
         turn(&updater, &Fake::new("2.3.0", |release| {

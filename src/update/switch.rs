@@ -2,7 +2,9 @@
 //! is opened. Also the way back.
 //!
 //! The files are only moved once the record on disk says how to undo it, and
-//! the program at the path people start is a whole one at every moment.
+//! the program at the path people start is a whole one at every moment. It is
+//! replaced only if it is the running version: it can have been replaced since
+//! this process started, and then it is neither the old one nor ours to touch.
 
 use super::install::{self, Install};
 use super::manifest::Version;
@@ -10,30 +12,120 @@ use super::record::{Launch, Record, Waiting, log_in};
 use super::updater::remove;
 use std::path::Path;
 #[cfg(target_os = "linux")]
-use std::{fs, path::PathBuf, process::{Child, Command}};
+use std::{
+    cell::Cell,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    process::{Child, Command},
+    time::Duration,
+};
 
-/// Puts one version in the place of another: the new one, and where to keep the
-/// old one if it is to be kept.
-pub type Swap<'a> = dyn Fn(&Path, Option<&Path>) -> Result<(), String> + 'a;
+/// The program at the path that people start, as far as a switch goes.
+pub trait Program {
+    /// Which version is there now. It need not be the running one.
+    fn version(&self) -> Result<Version, String>;
+    /// Puts `new` there, after copying what is there to `keep_old`. On a
+    /// put-back there is nothing to keep: what runs is the version that does not
+    /// work, and it would overwrite the only good copy. When this fails, the
+    /// installed copy is as it was. It does when `version` has not been asked, or
+    /// was not the running one, or the file is another by now.
+    fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String>;
+}
 
-/// Beside the program, because only a rename within one folder is never seen
-/// half done.
-#[cfg(target_os = "linux")]
-const BESIDE: &str = ".tangle-update";
+/// The real one.
+pub struct Installed<'a> {
+    install: &'a Install,
+    running: Version,
+    /// The file that said it is the running version.
+    #[cfg(target_os = "linux")]
+    ours: Cell<Option<Stamp>>,
+}
 
-/// Puts `new` where this copy is, after copying this copy to `keep_old`. On a
-/// put-back there is nothing to keep: what runs is the version that does not
-/// work, and it would overwrite the only good copy. When this fails, the
-/// installed copy is as it was.
-pub fn replace(install: &Install, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
-    match install {
-        #[cfg(target_os = "linux")]
-        Install::AppImage(file) => replace_file(file, new, keep_old),
-        _ => {
-            let _ = (new, keep_old);
-            Err("not on this system yet".into())
+impl Installed<'_> {
+    pub fn new(install: &Install, running: Version) -> Installed<'_> {
+        Installed {
+            install,
+            running,
+            #[cfg(target_os = "linux")]
+            ours: Cell::new(None),
         }
     }
+}
+
+impl Program for Installed<'_> {
+    fn version(&self) -> Result<Version, String> {
+        match self.install {
+            #[cfg(target_os = "linux")]
+            Install::AppImage(file) => {
+                self.ours.set(None);
+                let before = Stamp::of(fs::metadata(file));
+                let version = super::check::version_of(file, ANSWER, &|| true)?;
+                if version == self.running && Stamp::of(fs::metadata(file)) == before {
+                    self.ours.set(before);
+                }
+                Ok(version)
+            }
+            _ => Ok(self.running),
+        }
+    }
+
+    fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+        match self.install {
+            #[cfg(target_os = "linux")]
+            Install::AppImage(file) => {
+                let ours = self.ours.get().ok_or("the installed one is not known to be the running version")?;
+                replace_file(file, ours, new, keep_old)
+            }
+            _ => {
+                let _ = (new, keep_old);
+                Err("not on this system yet".into())
+            }
+        }
+    }
+}
+
+/// How long the installed program may take to say its version. Nobody sees a
+/// window until it has.
+#[cfg(target_os = "linux")]
+const ANSWER: Duration = Duration::from_secs(20);
+
+/// Tells one file from another that took its name, or that was written over it.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp([i64; 5]);
+
+#[cfg(target_os = "linux")]
+impl Stamp {
+    fn of(file: std::io::Result<fs::Metadata>) -> Option<Stamp> {
+        let file = file.ok()?;
+        Some(Stamp([file.dev() as i64, file.ino() as i64, file.size() as i64, file.mtime(), file.mtime_nsec()]))
+    }
+}
+
+/// Beside the program, because only a rename within one folder is never seen
+/// half done. The number of the process follows: Tangles with other data
+/// folders can be at it at the same time.
+#[cfg(target_os = "linux")]
+const BESIDE: &str = ".tangle-update-";
+
+#[cfg(target_os = "linux")]
+fn beside(file: &Path) -> PathBuf {
+    file.with_file_name(format!("{BESIDE}{}", std::process::id()))
+}
+
+/// The process a file beside the program belongs to.
+#[cfg(target_os = "linux")]
+fn whose(file: &Path) -> Option<i32> {
+    file.file_name()?.to_str()?.strip_prefix(BESIDE)?.parse().ok().filter(|&pid| pid > 0)
+}
+
+/// Whether a process has ended. One that may not be asked is somebody else's
+/// and still there.
+#[cfg(target_os = "linux")]
+fn has_ended(pid: i32) -> bool {
+    let asked = unsafe { libc::kill(pid, 0) };
+    asked != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Starts the copy that is installed now, on its own: it outlives this process
@@ -46,13 +138,16 @@ pub fn open_again(install: &Install) -> Result<(), String> {
     }
 }
 
-/// Deletes what a switch that was cut short left beside the program.
+/// Deletes what a switch that was cut short left beside the program. Called
+/// before this process has made one: a file with its number is a leftover too.
 pub fn tidy(install: &Install) {
     #[cfg(target_os = "linux")]
     if let Install::AppImage(file) = install
-        && let Ok(file) = file.canonicalize()
+        && let Some(folder) = install::real(file).parent()
     {
-        remove(&file.with_file_name(BESIDE));
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        let of_the_dead = |pid| pid as u32 == std::process::id() || has_ended(pid);
+        entries.filter(|path| whose(path).is_some_and(of_the_dead)).for_each(|path| remove(&path));
     }
     #[cfg(not(target_os = "linux"))]
     let _ = install;
@@ -61,19 +156,19 @@ pub fn tidy(install: &Install) {
 /// Moves the files for a switch that `record` has begun. The way back goes on
 /// record first: a new version that doesn't start can only be undone by a
 /// record from before it.
-pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, swap: &Swap) -> Result<(), String> {
+pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, program: &dyn Program) -> Result<(), String> {
     // The Windows installer replaces the program itself and keeps nothing.
     let old = cfg!(not(windows)).then(|| dir.join("old"));
     if let Some(attempt) = &mut record.attempt {
         attempt.old = old.clone();
     }
     record.save(dir).map_err(|e| format!("could not save the record: {e}"))?;
-    swap(&waiting.file, old.as_deref())
+    program.replace(&waiting.file, old.as_deref())
 }
 
 /// What a launch does about updates before it opens, for a copy that updates
-/// itself and has the data folder to itself. True when the files were swapped,
-/// so that this process is no longer the version installed.
+/// itself and has the data folder to itself. True when this process is not, or no
+/// longer, the version installed.
 ///
 /// `closing` tells whoever is started meanwhile to wait, and with `false` that
 /// this one stays open after all.
@@ -82,18 +177,37 @@ pub fn settle(
     install: &Install,
     running: Version,
     enabled: bool,
-    swap: &Swap,
+    program: &dyn Program,
     closing: &dyn Fn(bool),
 ) -> bool {
     let log = |line: &str| log_in(dir, &format!("at launch of {running}: {line}"));
     let mut record = Record::load(dir);
-    let waiting = record.waiting.clone();
+    let before = record.clone();
     // Kept out of sight where nothing can be replaced, or its tries would be
     // used up on a folder that may be opened again tomorrow.
     let held = record.waiting.take_if(|_| install::stuck(install).is_some());
-    let launch = record.launch(running, enabled, true);
+    let launch = record.launch(running, &install.program(), enabled, true);
     if enabled && launch == Launch::Open && record.waiting.is_none() {
         record.waiting = held;
+    }
+
+    // Only when there is something to do or to delete, as it takes a moment.
+    // This can't go round: the installed one is opened instead, and that one
+    // finds itself there, since it runs the version it said it was.
+    if launch != Launch::Open || record != before {
+        closing(true);
+        match program.version() {
+            Ok(version) if version == running => closing(false),
+            Ok(version) => {
+                log(&format!("leaving it to {version}, which is installed by now"));
+                return true;
+            }
+            Err(why) => {
+                log(&format!("opening, the installed one doesn't say its version: {why}"));
+                closing(false);
+                return false;
+            }
+        }
     }
 
     // Before acting on it: a crash from here on has to find it counted.
@@ -107,7 +221,7 @@ pub fn settle(
         if record.attempt.as_ref().is_none_or(|attempt| attempt.old.as_ref() != Some(&old)) {
             remove(&old);
         }
-        if let Some(waiting) = waiting
+        if let Some(waiting) = before.waiting
             && record.waiting.is_none()
         {
             remove(&waiting.file);
@@ -121,14 +235,25 @@ pub fn settle(
         }
         Launch::Switch(waiting) => {
             closing(true);
-            (format!("switching to {}", waiting.release.version), switch(dir, &mut record, &waiting, swap))
+            (format!("switching to {}", waiting.release.version), switch(dir, &mut record, &waiting, program))
         }
         // Even when the record could not be saved: staying on a version that
         // doesn't start is worse than anything a second try could do.
         Launch::PutBack(attempt) => {
             closing(true);
             let old = attempt.old.ok_or_else(|| "it was not kept".to_string());
-            ("putting the version before back".into(), old.and_then(|old| swap(&old, None)))
+            let put = old.and_then(|old| {
+                program.replace(&old, None)?;
+                // Once is enough. Should the one put back be no better, it
+                // would be put back at every launch, for ever.
+                record.attempt = None;
+                if let Err(error) = record.save(dir) {
+                    log(&format!("could not save the record: {error}"));
+                    remove(&old);
+                }
+                Ok(())
+            });
+            ("putting the version before back".into(), put)
         }
     };
     match swapped {
@@ -143,19 +268,26 @@ pub fn settle(
 }
 
 #[cfg(target_os = "linux")]
-fn replace_file(file: &Path, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
     // Through a link to what it points at, or the link would be replaced and
     // the program behind it stay old. It also has to exist.
     let file = file.canonicalize().map_err(|e| format!("{} can't be found: {e}", file.display()))?;
-    let permissions = fs::metadata(&file).map_err(|e| format!("{} can't be read: {e}", file.display()))?.permissions();
+    let unread = |e| format!("{} can't be read: {e}", file.display());
+    // Opened once, so that what is copied is what was looked at.
+    let mut old = fs::File::open(&file).map_err(unread)?;
+    let looked_at = old.metadata().map_err(unread)?;
+    let permissions = looked_at.permissions();
+    if Stamp::of(Ok(looked_at)) != Some(ours) {
+        return Err(CHANGED.into());
+    }
     if !new.is_file() {
         return Err(format!("{} is not there", new.display()));
     }
     if let Some(keep) = keep_old {
         remove(keep);
-        copy(&file, keep, &permissions)?;
+        copy(&mut old, keep, &permissions)?;
     }
-    let put = put_over(&file, new, &permissions);
+    let put = put_over(&file, ours, new, &permissions);
     // Of no use when nothing was replaced, and the disk may be full.
     if put.is_err()
         && let Some(keep) = keep_old
@@ -165,32 +297,51 @@ fn replace_file(file: &Path, new: &Path, keep_old: Option<&Path>) -> Result<(), 
     put
 }
 
+#[cfg(target_os = "linux")]
+const CHANGED: &str = "the installed one was replaced meanwhile";
+
 /// Puts a copy of `new` at `file` in one step, or leaves `file` as it is.
 #[cfg(target_os = "linux")]
-fn put_over(file: &Path, new: &Path, permissions: &fs::Permissions) -> Result<(), String> {
-    let beside = file.with_file_name(BESIDE);
-    copy(new, &beside, permissions)?;
-    fs::rename(&beside, file).map_err(|e| {
-        remove(&beside);
-        format!("could not put it at {}: {e}", file.display())
-    })
+fn put_over(file: &Path, ours: Stamp, new: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+    let beside = beside(file);
+    let mut new = fs::File::open(new).map_err(|e| format!("{} can't be read: {e}", new.display()))?;
+    copy(&mut new, &beside, permissions)?;
+    // Copying takes seconds. What is left between this and the rename does not.
+    let put = if Stamp::of(fs::metadata(file)) == Some(ours) {
+        fs::rename(&beside, file).map_err(|e| format!("could not put it at {}: {e}", file.display()))
+    } else {
+        Err(CHANGED.into())
+    };
+    match &put {
+        Ok(()) => sync_folder(file),
+        Err(_) => remove(&beside),
+    }
+    put
 }
 
 /// Copies a file and waits until it is on the disk. One that fails leaves
 /// nothing behind, and one that is there already is somebody else's.
 #[cfg(target_os = "linux")]
-fn copy(from: &Path, to: &Path, permissions: &fs::Permissions) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("could not copy {} to {}: {e}", from.display(), to.display());
+fn copy(from: &mut fs::File, to: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("could not write {}: {e}", to.display());
     let mut out = fs::File::create_new(to).map_err(failed)?;
-    let copied = fs::File::open(from).and_then(|mut file| {
-        std::io::copy(&mut file, &mut out)?;
-        out.set_permissions(permissions.clone())?;
-        out.sync_all()
-    });
-    copied.map_err(|error| {
-        remove(to);
-        failed(error)
-    })
+    let copied = std::io::copy(from, &mut out)
+        .and_then(|_| out.set_permissions(permissions.clone()))
+        .and_then(|()| out.sync_all());
+    match copied {
+        Ok(()) => sync_folder(to),
+        Err(_) => remove(to),
+    }
+    copied.map_err(failed)
+}
+
+/// Has the name of a file on the disk too. A folder that can't be synced is no
+/// reason to undo what is done.
+#[cfg(target_os = "linux")]
+fn sync_folder(of: &Path) {
+    if let Some(folder) = of.parent() {
+        let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
 }
 
 /// Runs an AppImage as if from the desktop: without what the one running now
@@ -221,7 +372,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
         match command.spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && left > 0 => {
                 left -= 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
             result => return result,
         }
@@ -270,32 +421,95 @@ mod tests {
     use super::*;
     use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING};
     use crate::update::record::{Attempt, Record};
+    use crate::update::updater::Updater;
+    use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
 
     /// The folder of an AppImage on its own, so that anything left in it shows.
+    /// The programs in it are scripts that say their version.
     struct Apps {
         folder: Folder,
         target: PathBuf,
+    }
+
+    fn says(version: impl std::fmt::Display) -> String {
+        format!("#!/bin/sh\necho {version}\n")
+    }
+
+    fn write(file: &Path, text: &str) {
+        fs::write(file, text).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o750)).unwrap();
     }
 
     impl Apps {
         fn new(name: &str) -> Apps {
             let folder = Folder::new(name);
             let apps = folder.updates().with_file_name("apps");
-            fs::create_dir(&apps).unwrap();
             Apps { folder, target: apps.join("Tangle.AppImage") }
         }
 
         /// With the old version in it.
         fn holding_old(name: &str) -> Apps {
             let apps = Apps::new(name);
-            fs::write(&apps.target, "old").unwrap();
-            fs::set_permissions(&apps.target, fs::Permissions::from_mode(0o750)).unwrap();
+            write(&apps.target, &says(RUNNING));
             apps
         }
 
         fn install(&self) -> Install {
             Install::AppImage(self.target.clone())
+        }
+
+        fn old(&self) -> PathBuf {
+            self.folder.updates().join("old")
+        }
+
+        /// The new version, downloaded.
+        fn new_file(&self) -> PathBuf {
+            let file = self.folder.put("2.3.0");
+            write(&file, &says(NEWER));
+            file
+        }
+
+        /// The same, on record.
+        fn waits(&self) {
+            let waiting = Waiting { file: self.new_file(), ..self.folder.waiting("2.3.0") };
+            write(&waiting.file, &says(NEWER));
+            Record { waiting: Some(waiting), ..Record::default() }.save(&self.folder.updates()).unwrap();
+        }
+
+        /// A switch to `version` of this copy that nobody has seen work.
+        fn attempt(&self, version: Version, starts: u8) -> Attempt {
+            Attempt { version: version.to_string(), program: self.install().program(), old: Some(self.old()), starts }
+        }
+
+        /// Asks and replaces, as every caller does.
+        fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+            let install = self.install();
+            let program = Installed::new(&install, RUNNING);
+            program.version()?;
+            program.replace(new, keep_old)
+        }
+
+        /// A launch of `running` from this path. True when it hands over.
+        fn launch(&self, running: Version) -> bool {
+            let install = self.install();
+            settle(&self.folder.updates(), &install, running, true, &Installed::new(&install, running), &|_| {})
+        }
+
+        /// What a person who starts it gets: launches until one stays. None of
+        /// them draws a frame.
+        fn start(&self) -> Version {
+            for _ in 0..4 {
+                let running = self.target().trim().rsplit(' ').next().unwrap().parse().unwrap();
+                if !self.launch(running) {
+                    return running;
+                }
+            }
+            panic!("it goes round: {}", self.folder.log());
+        }
+
+        fn record(&self) -> String {
+            fs::read_to_string(self.folder.updates().join("record.json")).unwrap()
         }
 
         fn names(&self) -> Vec<String> {
@@ -310,76 +524,282 @@ mod tests {
         }
     }
 
+    /// A program for tests of what happens around it.
+    struct Fake<'a> {
+        version: Result<Version, String>,
+        asked: Cell<u32>,
+        replace: Box<Swap<'a>>,
+    }
+
+    type Swap<'a> = dyn Fn(&Path, Option<&Path>) -> Result<(), String> + 'a;
+
+    impl<'a> Fake<'a> {
+        fn new(replace: impl Fn(&Path, Option<&Path>) -> Result<(), String> + 'a) -> Fake<'a> {
+            Fake { version: Ok(RUNNING), asked: Cell::new(0), replace: Box::new(replace) }
+        }
+    }
+
+    impl Program for Fake<'_> {
+        fn version(&self) -> Result<Version, String> {
+            self.asked.set(self.asked.get() + 1);
+            self.version.clone()
+        }
+
+        fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+            (self.replace)(new, keep_old)
+        }
+    }
+
     #[test]
     fn the_new_file_takes_the_same_path() {
         let apps = Apps::holding_old("same-path");
-        let (new, old) = (apps.folder.put("new"), apps.folder.updates().join("old"));
-        replace(&apps.install(), &new, Some(&old)).unwrap();
-        assert_eq!(apps.target(), "x");
+        let new = apps.new_file();
+        apps.replace(&new, Some(&apps.old())).unwrap();
+        assert_eq!(apps.target(), says(NEWER));
         assert_eq!(fs::metadata(&apps.target).unwrap().permissions().mode() & 0o777, 0o750);
-        assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+        assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
         assert_eq!(apps.names(), ["Tangle.AppImage"]);
         assert!(new.exists());
     }
 
     #[test]
     fn a_link_to_the_file_stays_a_link() {
-        let apps = Apps::holding_old("link");
-        let link = apps.folder.updates().join("link");
-        std::os::unix::fs::symlink(&apps.target, &link).unwrap();
-        replace(&Install::AppImage(link.clone()), &apps.folder.put("new"), None).unwrap();
-        assert_eq!(apps.target(), "x");
+        let mut apps = Apps::holding_old("link");
+        let (file, link) = (apps.target.clone(), apps.folder.updates().join("link"));
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        apps.target = link.clone();
+        apps.replace(&apps.new_file(), None).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), says(NEWER));
         assert!(link.is_symlink());
     }
 
     #[test]
     fn a_missing_target_is_not_created() {
         let apps = Apps::new("missing-target");
-        let old = apps.folder.updates().join("old");
-        assert!(replace(&apps.install(), &apps.folder.put("new"), Some(&old)).is_err());
+        assert!(apps.replace(&apps.new_file(), Some(&apps.old())).is_err());
         assert!(apps.names().is_empty());
-        assert!(!old.exists());
+        assert!(!apps.old().exists());
     }
 
     #[test]
     fn a_failed_copy_leaves_the_old_one() {
         let apps = Apps::holding_old("failed-copy");
-        let old = apps.folder.updates().join("old");
         // Not there, and there but not to be read as a file.
         for new in [apps.folder.updates().join("not-there"), apps.folder.updates()] {
-            assert!(replace(&apps.install(), &new, Some(&old)).is_err());
-            assert_eq!(apps.target(), "old");
+            assert!(apps.replace(&new, Some(&apps.old())).is_err());
+            assert_eq!(apps.target(), says(RUNNING));
             assert_eq!(apps.names(), ["Tangle.AppImage"]);
         }
-        // Another one is at it: its file is left alone, and no second copy of
-        // the old version stays on a disk that may be full.
-        fs::write(apps.target.with_file_name(BESIDE), "half").unwrap();
-        assert!(replace(&apps.install(), &apps.folder.put("new"), Some(&old)).is_err());
-        assert_eq!((apps.target().as_str(), apps.names().len(), old.exists()), ("old", 2, false));
+        // Something is in the way: it is left alone, and no second copy of the
+        // old version stays on a disk that may be full.
+        fs::write(beside(&apps.target), "half").unwrap();
+        assert!(apps.replace(&apps.new_file(), Some(&apps.old())).is_err());
+        assert_eq!((apps.target(), apps.names().len(), apps.old().exists()), (says(RUNNING), 2, false));
     }
 
     #[test]
     fn putting_back_keeps_the_only_good_copy() {
         let apps = Apps::holding_old("put-back");
-        let good = apps.folder.put("old");
-        replace(&apps.install(), &good, None).unwrap();
-        assert_eq!(apps.target(), "x");
-        assert_eq!(fs::read_to_string(&good).unwrap(), "x");
+        let good = apps.new_file();
+        apps.replace(&good, None).unwrap();
+        assert_eq!(apps.target(), says(NEWER));
+        assert_eq!(fs::read_to_string(&good).unwrap(), says(NEWER));
+    }
+
+    /// Two Tangles with a data folder each can share one program, and each one
+    /// only knows of its own.
+    #[test]
+    fn only_what_a_dead_switch_left_is_cleared_up() {
+        let apps = Apps::holding_old("leftover");
+        let mut dead = Command::new("true").spawn().unwrap();
+        dead.wait().unwrap();
+        // The test itself stands in for the other one, which is at work.
+        let (gone, busy) = (format!(".tangle-update-{}", dead.id()), format!(".tangle-update-{}", std::os::unix::process::parent_id()));
+        for name in [&gone, &busy, ".tangle-update-notes"] {
+            fs::write(apps.target.with_file_name(name), "half").unwrap();
+        }
+        tidy(&apps.install());
+        assert_eq!(apps.names(), [busy.as_str(), ".tangle-update-notes", "Tangle.AppImage"]);
+        // Nor does it stand in the way.
+        apps.replace(&apps.new_file(), None).unwrap();
+        assert_eq!(fs::read_to_string(apps.target.with_file_name(&busy)).unwrap(), "half");
+    }
+
+    // What is at the path is not always the version that is running.
+
+    #[test]
+    fn only_the_running_version_is_replaced_or_kept() {
+        let apps = Apps::holding_old("not-ours");
+        let install = apps.install();
+        let new = apps.new_file();
+
+        // Nobody asked, it is another one, it doesn't say, it changed since.
+        assert!(Installed::new(&install, RUNNING).replace(&new, Some(&apps.old())).is_err());
+        for other in [says(NEWER), "#!/bin/sh\nexit 1\n".into()] {
+            write(&apps.target, &other);
+            let program = Installed::new(&install, RUNNING);
+            let _ = program.version();
+            assert!(program.replace(&new, Some(&apps.old())).is_err());
+            assert_eq!((apps.target(), apps.old().exists()), (other, false));
+        }
+        write(&apps.target, &says(RUNNING));
+        let program = Installed::new(&install, RUNNING);
+        assert_eq!(program.version(), Ok(RUNNING));
+        let by_hand = apps.target.with_file_name("by-hand");
+        write(&by_hand, &says(NEWER));
+        fs::rename(&by_hand, &apps.target).unwrap();
+        assert!(program.replace(&new, Some(&apps.old())).is_err());
+        assert_eq!((apps.target(), apps.old().exists()), (says(NEWER), false));
+    }
+
+    /// Started from the old file just before the rename, and given the lock just
+    /// after it.
+    #[test]
+    fn a_launch_overtaken_by_a_switch_leaves_the_way_back_alone() {
+        let apps = Apps::holding_old("overtaken");
+        apps.waits();
+        assert!(apps.launch(RUNNING));
+        let before = apps.record();
+        assert!(apps.launch(RUNNING));
+        assert_eq!(apps.record(), before);
+        assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
+        // The new version never draws, and the old one is still there for it.
+        assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
+        assert_eq!(apps.target(), says(RUNNING));
     }
 
     #[test]
-    fn what_a_dead_switch_left_is_cleared_up() {
-        let apps = Apps::holding_old("leftover");
-        fs::write(apps.target.with_file_name(BESIDE), "half").unwrap();
-        tidy(&apps.install());
-        assert_eq!(apps.names(), ["Tangle.AppImage"]);
+    fn one_put_there_by_hand_is_not_kept_as_the_old_one() {
+        // At a launch, and on quitting.
+        for quitting in [false, true] {
+            let apps = Apps::holding_old("by-hand");
+            apps.waits();
+            let updater = apps.folder.updater();
+            write(&apps.target, &says(NEWER));
+            let before = apps.record();
+            if quitting {
+                let install = apps.install();
+                updater.switch(&Installed::new(&install, RUNNING));
+            } else {
+                assert!(apps.launch(RUNNING));
+            }
+            assert_eq!(apps.record(), before);
+            assert!(!apps.old().exists());
+            // It never draws, and stays all the same: the person put it there.
+            for _ in 0..6 {
+                assert_eq!(apps.start(), NEWER);
+            }
+            assert_eq!(apps.target(), says(NEWER));
+        }
+    }
+
+    #[test]
+    fn a_program_that_does_not_answer_changes_nothing() {
+        let apps = Apps::holding_old("silent");
+        let good = apps.folder.put("old");
+        for attempt in [None, Some(apps.attempt(RUNNING, 2)), Some(apps.attempt(NEWER, 0))] {
+            let waiting = Some(apps.folder.waiting("2.3.0"));
+            Record { waiting, attempt, ..Record::default() }.save(&apps.folder.updates()).unwrap();
+            let before = apps.record();
+            let program = Fake { version: Err("no answer".into()), ..Fake::new(|_, _| panic!("moved")) };
+            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+            assert_eq!((apps.record(), good.exists()), (before, true));
+        }
+        assert!(apps.folder.log().contains("no answer"), "{}", apps.folder.log());
+    }
+
+    #[test]
+    fn an_ordinary_launch_asks_nothing() {
+        let apps = Apps::holding_old("ordinary-launch");
+        let program = Fake::new(|_, _| panic!("moved"));
+        Record { last_ok: NOW, ..Record::default() }.save(&apps.folder.updates()).unwrap();
+        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+        assert_eq!(program.asked.get(), 0);
+    }
+
+    #[test]
+    fn a_put_back_happens_once() {
+        let apps = Apps::holding_old("once");
+        let updates = apps.folder.updates();
+        let broken = |starts| {
+            write(&apps.target, &says(NEWER));
+            write(&apps.old(), &says(RUNNING));
+            Record { attempt: Some(apps.attempt(NEWER, starts)), ..Record::default() }.save(&updates).unwrap();
+        };
+        broken(2);
+        assert!(apps.launch(NEWER));
+        let saved = apps.folder.saved();
+        assert_eq!((saved.given_up("2.3.0"), saved.attempt), (true, None));
+
+        // Nor again when that could not be written down.
+        broken(2);
+        fs::create_dir(updates.join("record.tmp")).unwrap();
+        assert!(apps.launch(NEWER));
+        assert_eq!(apps.target(), says(RUNNING));
+        write(&apps.target, &says(NEWER));
+        assert!(!apps.launch(NEWER));
+    }
+
+    // Copies that share a data folder.
+
+    #[test]
+    fn another_copy_leaves_a_switch_alone() {
+        let apps = Apps::holding_old("two-copies");
+        let updates = apps.folder.updates();
+        let other = apps.target.with_file_name("Other.AppImage");
+        let install = Install::AppImage(other.clone());
+        // On the version before the switch, on the same one, and on a later one.
+        for running in [RUNNING, NEWER, Version(2, 4, 0)] {
+            for starts in [0, 2] {
+                write(&apps.target, &says(NEWER));
+                write(&other, &says(running));
+                write(&apps.old(), &says(RUNNING));
+                let waiting = Some(apps.folder.waiting("2.4.0"));
+                Record { waiting, attempt: Some(apps.attempt(NEWER, starts)), ..Record::default() }.save(&updates).unwrap();
+                let before = apps.record();
+                assert!(!settle(&updates, &install, running, true, &Installed::new(&install, running), &|_| {}));
+                assert_eq!(apps.record(), before, "{running}");
+
+                let updater = Updater::new(updates.clone(), install.clone(), running, true, NOW, Box::new(|| {}));
+                updater.first_frame();
+                updater.switch(&Fake::new(|_, _| panic!("moved")));
+                assert_eq!(apps.folder.saved().attempt, Some(apps.attempt(NEWER, starts)));
+                assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
+                assert_eq!(fs::read_to_string(&other).unwrap(), says(running));
+            }
+        }
+
+        // Its own way back is still good.
+        assert!(apps.launch(NEWER));
+        assert_eq!(apps.target(), says(RUNNING));
+
+        // A copy that was deleted must not hold up the others for ever.
+        write(&other, &says(RUNNING));
+        write(&apps.target, &says(NEWER));
+        let waiting = Waiting { file: apps.new_file(), ..apps.folder.waiting("2.3.0") };
+        write(&waiting.file, &says(NEWER));
+        Record { waiting: Some(waiting), attempt: Some(apps.attempt(NEWER, 1)), ..Record::default() }.save(&updates).unwrap();
+        fs::remove_file(&apps.target).unwrap();
+        assert!(settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}));
+        assert_eq!(fs::read_to_string(&other).unwrap(), says(NEWER));
+    }
+
+    #[test]
+    fn a_link_and_its_file_are_one_copy() {
+        let mut apps = Apps::holding_old("one-copy");
+        apps.waits();
+        assert!(apps.launch(RUNNING));
+        let link = apps.target.with_file_name("link");
+        std::os::unix::fs::symlink(&apps.target, &link).unwrap();
+        apps.target = link;
+        assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
     }
 
     // The record and the files together.
 
     fn begun(apps: &Apps) -> (Record, Waiting) {
         let mut record = Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() };
-        let waiting = record.begin().unwrap();
+        let waiting = record.begin(&apps.install().program()).unwrap();
         (record, waiting)
     }
 
@@ -387,17 +807,16 @@ mod tests {
     fn the_way_back_is_on_record_before_a_file_moves() {
         let apps = Apps::holding_old("swap-order");
         let (mut record, waiting) = begun(&apps);
-        let old = apps.folder.updates().join("old");
-        let asked = std::cell::Cell::new(0);
-        let swap = |new: &Path, keep: Option<&Path>| {
+        let asked = Cell::new(0);
+        let program = Fake::new(|new, keep| {
             asked.set(asked.get() + 1);
             let saved = apps.folder.saved();
-            assert_eq!(saved.attempt, Some(Attempt { version: "2.3.0".into(), old: Some(old.clone()), starts: 0 }));
+            assert_eq!(saved.attempt, Some(apps.attempt(NEWER, 0)));
             assert_eq!(saved.tries.get("2.3.0"), Some(&1));
-            assert_eq!((new, keep), (waiting.file.as_path(), Some(old.as_path())));
+            assert_eq!((new, keep), (waiting.file.as_path(), Some(apps.old().as_path())));
             Ok(())
-        };
-        switch(&apps.folder.updates(), &mut record, &waiting, &swap).unwrap();
+        });
+        switch(&apps.folder.updates(), &mut record, &waiting, &program).unwrap();
         assert_eq!(asked.get(), 1);
     }
 
@@ -407,32 +826,26 @@ mod tests {
         let (mut record, waiting) = begun(&apps);
         // Nothing can be renamed over a folder.
         fs::create_dir(apps.folder.updates().join("record.json")).unwrap();
-        let swap = |_: &Path, _: Option<&Path>| -> Result<(), String> { panic!("moved") };
-        assert!(switch(&apps.folder.updates(), &mut record, &waiting, &swap).is_err());
+        let program = Fake::new(|_, _| panic!("moved"));
+        assert!(switch(&apps.folder.updates(), &mut record, &waiting, &program).is_err());
     }
 
     /// The whole way there and back, one launch after another.
     #[test]
     fn a_version_that_never_draws_is_put_back() {
         let apps = Apps::holding_old("there-and-back");
-        let (updates, install) = (apps.folder.updates(), apps.install());
-        let old = updates.join("old");
-        let launch = |running| settle(&updates, &install, running, true, &|new, keep| replace(&install, new, keep), &|_| {});
-        Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() }.save(&updates).unwrap();
-
-        assert!(launch(RUNNING));
-        assert_eq!(apps.target(), "x");
-        assert!(!launch(NEWER));
-        assert!(!launch(NEWER));
-        assert_eq!(fs::read_to_string(&old).unwrap(), "old");
-        assert!(launch(NEWER));
-        assert_eq!(apps.target(), "old");
+        apps.waits();
+        assert!(apps.launch(RUNNING));
+        assert_eq!(apps.target(), says(NEWER));
+        assert!(!apps.launch(NEWER));
+        assert!(!apps.launch(NEWER));
+        assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
+        assert!(apps.launch(NEWER));
+        assert_eq!(apps.target(), says(RUNNING));
         // Nobody will ask for the one that doesn't start again.
-        assert!(!updates.join("2.3.0").exists());
-        // The copy is still there in case that did not work out either.
-        assert!(old.exists());
-        assert!(!launch(RUNNING));
-        assert!(!old.exists());
+        assert!(!apps.folder.updates().join("2.3.0").exists());
+        assert!(!apps.launch(RUNNING));
+        assert!(!apps.old().exists());
         assert!(apps.folder.saved().given_up("2.3.0"));
         assert_eq!(apps.folder.saved().attempt, None);
     }
@@ -441,10 +854,10 @@ mod tests {
     fn a_launch_deletes_only_what_the_record_lets_go_of() {
         let apps = Apps::holding_old("lets-go");
         let updates = apps.folder.updates();
-        let swap = |_: &Path, _: Option<&Path>| Err("no room".to_string());
         let waiting = |enabled| {
-            Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() }.save(&updates).unwrap();
-            assert!(!settle(&updates, &apps.install(), RUNNING, enabled, &swap, &|_| {}));
+            apps.waits();
+            let program = Fake::new(|_, _| Err("no room".into()));
+            assert!(!settle(&updates, &apps.install(), RUNNING, enabled, &program, &|_| {}));
             updates.join("2.3.0").exists()
         };
         assert!(waiting(true));
@@ -454,19 +867,19 @@ mod tests {
     #[test]
     fn a_failed_put_back_opens_and_is_tried_again() {
         let apps = Apps::holding_old("put-back-fails");
-        let attempt = Attempt { version: "2.2.0".into(), old: Some(apps.folder.put("old")), starts: 2 };
-        Record { attempt: Some(attempt), ..Record::default() }.save(&apps.folder.updates()).unwrap();
+        apps.folder.put("old");
+        Record { attempt: Some(apps.attempt(RUNNING, 2)), ..Record::default() }.save(&apps.folder.updates()).unwrap();
         for _ in 0..2 {
             let words = std::cell::RefCell::new(Vec::new());
-            let swap = |_: &Path, keep: Option<&Path>| {
+            let program = Fake::new(|_, keep| {
                 assert_eq!(keep, None);
-                Err("no room".to_string())
-            };
+                Err("no room".into())
+            });
             let closing = |on| words.borrow_mut().push(on);
-            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &swap, &closing));
+            assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &closing));
             // Whoever is started meanwhile waits, and then is told that this one stays.
-            assert_eq!(*words.borrow(), [true, false]);
-            assert!(apps.folder.updates().join("old").exists());
+            assert_eq!((words.borrow().first(), words.borrow().last()), (Some(&true), Some(&false)));
+            assert!(apps.old().exists());
         }
         assert!(apps.folder.log().contains("no room"), "{}", apps.folder.log());
     }
@@ -475,11 +888,11 @@ mod tests {
     fn a_launch_that_cannot_save_does_not_switch() {
         let apps = Apps::holding_old("launch-unsaved");
         let updates = apps.folder.updates();
-        Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() }.save(&updates).unwrap();
+        apps.waits();
         // The record can be read and not replaced.
         fs::create_dir(updates.join("record.tmp")).unwrap();
-        let swap = |_: &Path, _: Option<&Path>| -> Result<(), String> { panic!("moved") };
-        assert!(!settle(&updates, &apps.install(), RUNNING, true, &swap, &|_| {}));
+        let program = Fake::new(|_, _| panic!("moved"));
+        assert!(!settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {}));
         assert!(apps.folder.log().contains("could not save"), "{}", apps.folder.log());
     }
 
@@ -487,10 +900,10 @@ mod tests {
     fn a_copy_that_cannot_be_replaced_keeps_its_tries() {
         let apps = Apps::holding_old("stuck-launch");
         let updates = apps.folder.updates();
-        Record { waiting: Some(apps.folder.waiting("2.3.0")), ..Record::default() }.save(&updates).unwrap();
+        apps.waits();
         let nowhere = Install::AppImage(updates.join("not-there/Tangle.AppImage"));
-        let swap = |_: &Path, _: Option<&Path>| -> Result<(), String> { panic!("moved") };
-        assert!(!settle(&updates, &nowhere, RUNNING, true, &swap, &|_| {}));
+        let program = Fake::new(|_, _| panic!("moved"));
+        assert!(!settle(&updates, &nowhere, RUNNING, true, &program, &|_| {}));
         let saved = apps.folder.saved();
         assert_eq!((saved.tries.len(), saved.attempt), (0, None));
         assert_eq!(saved.waiting.unwrap().release.version, "2.3.0");
@@ -500,21 +913,21 @@ mod tests {
     fn quitting_switches_only_when_it_should() {
         let apps = Apps::holding_old("quitting");
         let updater = apps.folder.holding("2.3.0");
-        let count = std::cell::Cell::new(0);
-        let swap = |_: &Path, _: Option<&Path>| {
+        let count = Cell::new(0);
+        let program = Fake::new(|_, _| {
             count.set(count.get() + 1);
-            Err("no room".to_string())
-        };
+            Err("no room".into())
+        });
         updater.set_enabled(false, NOW);
-        updater.switch(&swap);
+        updater.switch(&program);
         assert_eq!((count.get(), apps.folder.saved().tries.len()), (0, 0));
 
         let updater = apps.folder.holding("2.3.0");
-        updater.switch(&swap);
+        updater.switch(&program);
         assert_eq!((count.get(), apps.folder.saved().tries.get("2.3.0")), (1, Some(&1)));
         // Not again while that one is on record.
-        updater.switch(&swap);
-        apps.folder.updater().switch(&swap);
+        updater.switch(&program);
+        apps.folder.updater().switch(&program);
         assert_eq!(count.get(), 1);
         assert!(apps.folder.log().contains("no room"), "{}", apps.folder.log());
     }

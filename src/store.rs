@@ -183,6 +183,32 @@ pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// The same, and also on the disk by the time this returns, so that not even a
+/// power cut brings back the file from before. `sync` is `File::sync_all`, but
+/// for a test that watches it.
+pub fn write_synced(
+    path: &std::path::Path,
+    text: &str,
+    sync: &dyn Fn(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    sync(&file)?;
+    drop(file);
+    std::fs::rename(tmp, path)?;
+    // The new name is in the folder, which Windows can't open as a file and
+    // some network drives can't sync.
+    if let Some(folder) = path.parent().filter(|_| cfg!(unix)) {
+        match sync(&std::fs::File::open(folder)?) {
+            Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => {}
+            done => return done,
+        }
+    }
+    Ok(())
+}
+
 pub fn load_state() -> AppState {
     std::fs::read_to_string(data_dir().join("state.json"))
         .ok()

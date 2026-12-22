@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::{
     io::Read,
     path::Path,
+    sync::atomic::{AtomicU32, Ordering},
     sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
@@ -98,12 +99,31 @@ fn make_runnable(file: &Path) -> Result<(), String> {
 /// it shows here, while the working copy is still in place.
 #[cfg(target_os = "linux")]
 fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+    match version_of(file, limit, go_on)? {
+        said if said.to_string() == version => Ok(()),
+        other => Err(format!("it says it is {other} and not {version}")),
+    }
+}
+
+/// Asks a Tangle on disk for its version by starting it.
+///
+/// It can be one from before `--version`, which would open as usual. Without a
+/// screen it can't, and it is given a folder other than the real one to fill.
+#[cfg(target_os = "linux")]
+pub(super) fn version_of(file: &Path, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<Version, String> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
     let mut command = super::switch::appimage(file);
     // Or AppImageLauncher would ask what to do with a new AppImage.
     command.arg("--version").env("APPIMAGELAUNCHER_DISABLE", "1");
+    for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR"] {
+        command.env_remove(name);
+    }
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let count = ASKED.fetch_add(1, Ordering::Relaxed);
+    let home = std::env::temp_dir().join(format!("tangle-asked-{}-{count}", std::process::id()));
+    command.env("TANGLE_HOME", &home);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A group of its own, to be stopped together with what it starts.
     let mut child = super::switch::spawn(command.process_group(0)).map_err(|e| format!("it does not start: {e}"))?;
@@ -114,33 +134,39 @@ fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if !go_on() => break Err("stopped".into()),
+            Ok(None) if !go_on() => break Err("stopped".to_string()),
             Ok(None) if started.elapsed() >= limit => {
                 break Err(format!("no answer to --version in {} s", limit.as_secs()));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => break Err(format!("it can't be waited for: {e}")),
         }
     };
-    let status = match ended {
-        Ok(status) => status,
-        Err(why) => {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-            let _ = child.wait();
-            return Err(why);
-        }
-    };
+    if ended.is_err() {
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
+    }
+    super::updater::remove(&home);
+    let status = ended?;
 
     // Not for ever: an AppImage's mount can hold on to the other end.
     let text = |output: Option<Receiver<String>>| {
         output.and_then(|output| output.recv_timeout(Duration::from_secs(5)).ok()).unwrap_or_default()
     };
     let said = text(said);
-    if status.success() && said.lines().any(|line| line.trim() == version) {
-        return Ok(());
+    if status.success()
+        && let Some(version) = said.lines().find_map(a_version)
+    {
+        return Ok(version);
     }
     let words = format!("{said} {}", text(complained)).split_whitespace().collect::<Vec<_>>().join(" ");
-    Err(format!("--version ended with {status} and not with {version}: {words}"))
+    Err(format!("--version ended with {status} and no version: {words}"))
+}
+
+/// The version a line consists of, written as Tangle writes it.
+#[cfg(target_os = "linux")]
+fn a_version(line: &str) -> Option<Version> {
+    line.trim().parse().ok().filter(|version: &Version| version.to_string() == line.trim())
 }
 
 /// Reads what a program writes, so that it never waits for room to write more.
@@ -255,6 +281,7 @@ pub(super) mod tests {
             let path = std::env::temp_dir().join(format!("tangle-update-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(path.join("updates")).unwrap();
+            std::fs::create_dir_all(path.join("apps")).unwrap();
             Folder(path)
         }
 
@@ -263,7 +290,7 @@ pub(super) mod tests {
         }
 
         pub fn install(&self) -> Install {
-            Install::AppImage(self.0.join("Tangle.AppImage"))
+            Install::AppImage(self.0.join("apps/Tangle.AppImage"))
         }
 
         pub fn updater(&self) -> Updater {
@@ -465,6 +492,17 @@ pub(super) mod tests {
         assert_eq!(run("[ \"$*\" = --version ] && echo noise && echo 2.3.0"), Ok(()));
         assert_eq!(run("[ \"$APPIMAGELAUNCHER_DISABLE\" = 1 ] && echo 2.3.0"), Ok(()));
         assert!(run("echo 2.3.01").unwrap_err().contains("2.3.01"));
+        assert!(run("echo 2.4.0").unwrap_err().contains("2.4.0"));
+        // One from before `--version` can neither open nor touch the real folder.
+        let folder = Folder::new("trial-home");
+        let home = folder.updates().join("home");
+        let old = format!(
+            "[ -z \"$DISPLAY$WAYLAND_DISPLAY\" ] && mkdir \"$TANGLE_HOME\" && echo \"$TANGLE_HOME\" > '{}' && echo 2.3.0",
+            home.display()
+        );
+        assert_eq!(run(&old), Ok(()));
+        let home = std::fs::read_to_string(home).unwrap();
+        assert!(home.contains("tangle-asked-") && !std::path::Path::new(home.trim()).exists());
         assert!(run("echo 2.3.0; echo no such library >&2; exit 1").unwrap_err().contains("no such library"));
     }
 

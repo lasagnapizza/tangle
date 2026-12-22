@@ -21,10 +21,11 @@ use crate::store::{self, now_secs};
 use handover::{Asked, Lock, Place, Word};
 use install::{Install, Stuck, Surroundings};
 use manifest::Version;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
+use switch::Installed;
 use updater::Updater;
 
 /// Where things stand, for Settings to say.
@@ -119,9 +120,9 @@ pub fn at_launch(args: &[String]) -> bool {
         log("waited for a Tangle that was closing");
         true
     } else {
-        let swap = |new: &Path, keep_old: Option<&Path>| switch::replace(&install, new, keep_old);
+        let program = Installed::new(&install, running);
         let enabled = store::load_state().updates;
-        switch::settle(&record::dir(), &install, running, enabled, &swap, &closing)
+        switch::settle(&record::dir(), &install, running, enabled, &program, &closing)
     };
     if !gone {
         *lock() = ours;
@@ -252,7 +253,7 @@ pub fn on_quit() {
     stop();
     let install = install::which(&Surroundings::now());
     if let Some(updater) = UPDATER.get() {
-        updater.switch(&|new, keep_old| switch::replace(&install, new, keep_old));
+        updater.switch(&Installed::new(&install, Version::running()));
     }
     drop(lock().take());
     // Whatever became of the switch: the person asked for a Tangle.

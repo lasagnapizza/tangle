@@ -70,6 +70,22 @@ pub fn which(s: &Surroundings) -> Install {
     }
 }
 
+impl Install {
+    /// The one name of this copy, whichever link it was started through. Empty
+    /// for one that is updated by hand.
+    pub fn program(&self) -> PathBuf {
+        match self {
+            Install::AppImage(path) | Install::Mac(path) | Install::Windows(path) => real(path),
+            Install::ByHand => PathBuf::new(),
+        }
+    }
+}
+
+/// Where a path leads, or the path itself when nothing is there.
+pub fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// What keeps this copy from being replaced, if anything does. A copy updated
 /// by hand is never replaced, so nothing is in the way of it.
 pub fn stuck(install: &Install) -> Option<Stuck> {

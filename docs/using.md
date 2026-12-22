@@ -73,6 +73,27 @@ place of Ctrl.
 
 Downloads go to your Downloads folder.
 
+## Updates
+
+The AppImage, the Mac app and the Windows installer's copy update themselves.
+While open, Tangle looks for a new version once a day, downloads it in the
+background, and switches when you quit, or at the next launch if it never got
+to quit. It never restarts on its own. "Restart now", in Settings or under
+Ctrl+K, switches right away, and a note offers it once a version has waited two
+days.
+
+It asks GitHub for the newest release's version list and signature, then for the
+download. Nothing about you is sent: no identifier, no version, no cookies.
+GitHub sees your IP address, as with any download. To turn it off, untick "Keep
+Tangle up to date" in Settings.
+
+A `.tar.xz`, a `.zip` or a Linux package is updated by hand, and a source tree
+with `./update.sh`. If Tangle may not replace itself, it says so and links to
+the download. On a Mac, keep it in Applications.
+
+Two data folders sharing one Mac or Windows install can trip over each other's
+updates, so quit both.
+
 ## Your data
 
 Everything is in one folder. Settings shows where it is.

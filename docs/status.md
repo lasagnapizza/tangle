@@ -30,3 +30,8 @@ The tests and the linter run on every push to `master`. Each release build
 also runs the tests on all three systems, then starts the packaged app to see
 it draw a frame and load a page. On Linux, the features were also driven with
 scripted mouse and keyboard on a virtual screen.
+
+Updates have their own test: a packaged old version updates itself to a new one.
+It has passed on GitHub's Linux, Mac and Windows machines, and runs again before
+each release. Nobody has yet updated by hand on a home PC, so how Windows'
+own protection treats the unsigned installer there is not known.

@@ -24,7 +24,9 @@ Then, on Linux:
 arguments and `PREFIX` on to `./install.sh`. If it fails halfway, run it again.
 
 On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
-`packaging/macos.sh` build the app into `dist/`.
+`packaging/macos.sh` build the app into `dist/`. A Mac build without a Developer
+ID is signed ad hoc, and after it updates itself macOS asks for the keychain
+password. Signed releases don't.
 
 ## Test
 
@@ -45,6 +47,10 @@ GitHub, one second after launch and then every minute. It expects
 build knows, and a copy that is updated by hand still doesn't look. With
 `TANGLE_UPDATE_RESTART=1` as well, Tangle restarts by itself as soon as an
 update is ready. On its own that one does nothing.
+
+No copy looks for updates until `packaging/update-keys.txt` holds a key (see
+[Releasing](releasing.md#updates)), or the build was given one in
+`TANGLE_UPDATE_KEYS`.
 
 `packaging/update-test.sh <old> <new>` lets one packaged build update itself to
 another, on a screen of its own on Linux and on the one you use on a Mac or on
@@ -75,6 +81,7 @@ cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 | `src/main.rs` | Start-up |
 | `src/browser.rs` | CEF handlers and page state |
 | `src/store.rs` | Saving |
+| `src/update/` | Looking for a new version, getting it and switching to it |
 | `src/app/` | The app. `graph.rs` has cards and links, `input.rs` pointer and keys, `draw.rs` the canvas, `chrome.rs` what floats over the board (the field, the dock, menus), `pages.rs` the live pages, `camera.rs` pan and zoom. |
 | `packaging/` | The scripts that build the downloads |
 | `brand/`, `BRAND.md` | The logo files and the brand guide |

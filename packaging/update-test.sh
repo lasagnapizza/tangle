@@ -10,8 +10,9 @@
 #
 #   UPDATE_TEST_KEY      the file with that key's secret half, without a
 #                        password. Needed. It signs with rsign or minisign,
-#                        whichever is there. Make one with
-#                        `rsign generate -E -W` or `minisign -G -W`.
+#                        whichever is there. Make one with `minisign -G -W` or
+#                        `rsign generate -W`. rsign 0.7 and later also need -E,
+#                        which earlier ones don't have.
 #   UPDATE_TEST_BROKEN   a third build, for the case `broken` only, made with
 #                        TANGLE_TEST_BROKEN=1 and any version above <old>.
 #   UPDATE_TEST_LOG      a file to copy updates/log.txt to at the end, however
@@ -576,6 +577,8 @@ kill_all() {
 finish() {
   local result=$?
   trap - EXIT
+  # Another one must not cut the cleaning up short.
+  trap : TERM
   # First, or it would open Tangle again as soon as that is gone.
   stop_openers || true
   kill_all || true
@@ -767,6 +770,9 @@ main() {
   app=""
   restart=""
   trap finish EXIT
+  # A time limit ends the case with this. Without a trap, finish would see the
+  # status of the last command, which can be 0, and print nothing.
+  trap 'echo "The case ran out of time." >&2; exit 124' TERM
   make_board
   screen
   serve

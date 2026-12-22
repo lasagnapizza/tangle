@@ -296,7 +296,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends \
-            xvfb imagemagick mesa-vulkan-drivers libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            xvfb mesa-vulkan-drivers libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
             libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 \
             libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2
 
@@ -358,14 +358,20 @@ jobs:
       # that could put a window in the way, pictures of it.
       - name: Update for real
         run: |
+          # With nothing to run, nothing would fail.
+          if [ -z "${CASES//[[:space:]]/}" ]; then
+            echo "::error::There are no update cases to run."
+            exit 1
+          fi
           export UPDATE_TEST_KEY="$PWD/trial/test.key"
           export UPDATE_TEST_BROKEN="$PWD/trial/broken$DOWNLOAD"
 
-          # macOS has no `timeout`. This ends the case and all it started, and
-          # says 124 however the script itself ended.
+          # Ends a case that takes too long, and all it started. The script then
+          # gets two minutes to clean up, which on Windows means uninstalling.
+          # macOS has no `timeout`, so perl does the same there.
           limited() {
             if [ "$RUNNER_OS" != macOS ]; then
-              timeout --kill-after=60 "$LIMIT" "$@"
+              timeout --kill-after=120 "$LIMIT" "$@"
               return
             fi
             perl -e '
@@ -373,7 +379,7 @@ jobs:
               my $pid = fork // die "fork: $!";
               if (!$pid) { setpgrp; exec @ARGV; die "exec: $!" }
               my $late = 0;
-              $SIG{ALRM} = sub { kill $late++ ? "KILL" : "TERM", -$pid; alarm 60 };
+              $SIG{ALRM} = sub { kill $late++ ? "KILL" : "TERM", -$pid; alarm 120 };
               alarm $seconds;
               waitpid $pid, 0;
               exit($late ? 124 : $? ? 1 : 0)' "$LIMIT" "$@"
@@ -397,7 +403,8 @@ jobs:
           # Takes pictures into the folder $1 for as long as $1/taking is there.
           pictures() {
             case "$RUNNER_OS" in
-              Windows) powershell -NoProfile -ExecutionPolicy Bypass -File trial/pictures.ps1 "$1" ;;
+              # exec, so that $! is PowerShell itself and not a shell around it.
+              Windows) exec powershell -NoProfile -ExecutionPolicy Bypass -File trial/pictures.ps1 "$1" ;;
               macOS)
                 n=0
                 while [ -e "$1/taking" ]; do
@@ -407,6 +414,26 @@ jobs:
                 done
                 ;;
             esac
+          }
+
+          # Gives the picture taker a few seconds to notice that it is done, and
+          # ends it if it hangs, or the job would run out of time waiting.
+          stop_pictures() {
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              kill -0 "$taking" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$taking" 2>/dev/null; then
+              echo "::warning::The picture taker hung, and was ended."
+              case "$RUNNER_OS" in
+                # By the number Windows knows it by, with anything it started.
+                Windows) taskkill //F //T //PID "$(cat "/proc/$taking/winpid")" || true ;;
+                # screencapture first, which would outlive its shell.
+                macOS) pkill -9 -P "$taking" || true ;;
+              esac
+              kill -9 "$taking" 2>/dev/null || true
+            fi
+            wait "$taking" 2>/dev/null || true
           }
 
           failed=()
@@ -424,14 +451,16 @@ jobs:
             limited ${unpack[@]+"${unpack[@]}"} \
               packaging/update-test.sh "trial/old$DOWNLOAD" "trial/new$DOWNLOAD" "${name%+unpacked}" || passed=0
             rm "$kept/taking"
-            wait "$taking" || true
-            if [ "$passed" = 1 ]; then rm -r "$kept"; else failed+=("$name"); fi
+            stop_pictures
+            # A file that is still held must not stop the cases that follow.
+            if [ "$passed" = 1 ]; then rm -rf "$kept" || true; else failed+=("$name"); fi
             echo "::endgroup::"
           done
           [ "${#failed[@]}" -eq 0 ] || { echo "::error::Failed to update: ${failed[*]}"; exit 1; }
 
       - name: Keep what the failed cases left
-        if: failure()
+        # Cancelled too: that is how a job that runs out of time ends.
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: update-log-${{ matrix.system }}

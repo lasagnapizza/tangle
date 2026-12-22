@@ -33,5 +33,5 @@ scripted mouse and keyboard on a virtual screen.
 
 Updates have their own test: a packaged old version updates itself to a new one.
 It has passed on GitHub's Linux, Mac and Windows machines, and runs again before
-each release. Nobody has yet updated by hand on a home PC, so how Windows'
-own protection treats the unsigned installer there is not known.
+each release. Nobody has yet tried an update on an ordinary home PC, so how
+Windows' own protection treats the unsigned installer there is not known.

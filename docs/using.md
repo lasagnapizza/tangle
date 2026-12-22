@@ -76,11 +76,12 @@ Downloads go to your Downloads folder.
 ## Updates
 
 The AppImage, the Mac app and the Windows installer's copy update themselves.
-While open, Tangle looks for a new version once a day, downloads it in the
-background, and switches when you quit, or at the next launch if it never got
-to quit. It never restarts on its own. "Restart now", in Settings or under
-Ctrl+K, switches right away, and a note offers it once a version has waited two
-days.
+Versions up to 2.0.1 don't, so install the next one by hand once. While open,
+Tangle looks for a new version once a day, downloads it in the background, and
+switches when you quit, or at the next launch if it never got to quit. It never
+restarts on its own. "Restart now" in Settings, or "Restart to update" under
+Ctrl+K, switches right away. A note offers "Restart now" once a version has
+waited two days.
 
 It asks GitHub for the newest release's version list and signature, then for the
 download. Nothing about you is sent: no identifier, no version, no cookies.
@@ -92,7 +93,7 @@ with `./update.sh`. If Tangle may not replace itself, it says so and links to
 the download. On a Mac, keep it in Applications.
 
 Two data folders sharing one Mac or Windows install can trip over each other's
-updates, so quit both.
+updates, so quit both before updating.
 
 ## Your data
 

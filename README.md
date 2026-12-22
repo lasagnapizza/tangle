@@ -27,7 +27,8 @@ the pages.
 Windows warns you the first time, because the download is not signed. Choose
 More info, then Run anyway.
 
-These copies [update themselves](docs/using.md#updates), except the `.tar.xz`.
+After 2.0.1, these copies [update themselves](docs/using.md#updates), except the
+`.tar.xz`.
 
 You can also [build it from source](docs/development.md).
 

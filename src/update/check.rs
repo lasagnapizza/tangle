@@ -1,0 +1,375 @@
+//! Deciding: what the newest release is, whether to get it, and getting it.
+//!
+//! A check is handed the record and the source, and changes only that record.
+//! Whose record it is and what becomes of the files is `updater`'s business.
+
+use super::install::{self, Install};
+use super::manifest::{self, Refusal, Release, Version};
+use super::record::{Record, Waiting};
+use super::updater::Updater;
+use super::{Status, fetch};
+use std::path::PathBuf;
+
+pub(super) const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
+
+/// Where releases come from, so that a test can say what is there.
+pub(super) trait Source {
+    /// The newest release, its signature checked.
+    fn latest(&self) -> Result<Release, String>;
+    /// Downloads it and makes it ready to be switched to.
+    fn fetch(&self, release: &Release) -> Result<PathBuf, String>;
+}
+
+/// The releases on GitHub, or on a server laid out like it.
+pub(super) struct Releases<'a> {
+    pub(super) base: &'a str,
+    pub(super) keys: Vec<&'a str>,
+    pub(super) updater: &'a Updater,
+    pub(super) generation: u64,
+}
+
+impl Source for Releases<'_> {
+    fn latest(&self) -> Result<Release, String> {
+        let list = format!("{}/latest/download/update.json", self.base);
+        let json = fetch::text(&list)?;
+        let signature = fetch::text(&format!("{list}.minisig"))?;
+        manifest::read(json.as_bytes(), &signature, &self.keys, manifest::system()).map_err(|refusal| {
+            let why = match refusal {
+                Refusal::Signature => "the list is not signed by a known key",
+                Refusal::Unreadable => "the list makes no sense",
+                Refusal::NotForThisSystem => "the release has nothing for this system",
+            };
+            why.into()
+        })
+    }
+
+    fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
+        // By version and not `latest`, which can move on in the meantime.
+        let url = format!("{}/download/v{}/{}", self.base, release.version, release.name);
+        let progress = |bytes| self.updater.progress(self.generation, release, bytes);
+        let go_on = || self.updater.listens_to(self.generation);
+        prepare(fetch::file(&url, release, &self.updater.dir, &progress, &go_on)?)
+    }
+}
+
+/// Turns a downloaded file into what gets switched to.
+fn prepare(file: PathBuf) -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("could not make it a program: {e}"))?;
+    }
+    Ok(file)
+}
+
+/// Looks for a newer version and gets it. Only the record is changed: a file
+/// that `waiting` no longer names is for the caller to delete, once the record
+/// is saved.
+pub(super) fn check(record: &mut Record, install: &Install, running: Version, now: u64, source: &dyn Source) -> Status {
+    let found = look(record, install, running, now, source);
+    record.last_try = now;
+    match found {
+        Ok(status) => {
+            record.last_ok = now;
+            record.stale_noted = false;
+            status
+        }
+        // The source has logged why.
+        Err(_) => Status::Failed { last_ok: record.last_ok },
+    }
+}
+
+/// The part of `check` that can fail.
+fn look(
+    record: &mut Record,
+    install: &Install,
+    running: Version,
+    now: u64,
+    source: &dyn Source,
+) -> Result<Status, String> {
+    let release = source.latest()?;
+    let version: Version = release.version.parse().map_err(|()| "the version makes no sense")?;
+
+    // Nothing to switch to in any of these, so nothing is kept waiting either.
+    let nothing_to_get = if version <= running {
+        // Older is an unpublished release, or somebody replaying an old list.
+        Some(Status::Newest)
+    } else if let Some(why) = install::stuck(install) {
+        Some(Status::Stuck(version, why))
+    } else if record.given_up(&release.version) {
+        Some(Status::GaveUp(version))
+    } else {
+        None
+    };
+    if let Some(status) = nothing_to_get {
+        record.waiting = None;
+        record.partial = false;
+        return Ok(status);
+    }
+
+    if record.waiting.as_ref().is_some_and(|waiting| waiting.release == release && waiting.file.exists()) {
+        record.partial = false;
+        return Ok(Status::Ready(version));
+    }
+    record.waiting.take_if(|waiting| !stays_until(waiting, &release));
+    record.partial = true;
+    let file = source.fetch(&release)?;
+    record.partial = false;
+    record.waiting = Some(Waiting { release, file, since: now });
+    Ok(Status::Ready(version))
+}
+
+/// Whether what is waiting can still be switched to while `release` downloads.
+/// Only an older version can: a newer one was unpublished, and the same one is
+/// about to be replaced.
+pub(super) fn stays_until(waiting: &Waiting, release: &Release) -> bool {
+    let version = |release: &Release| release.version.parse::<Version>().ok();
+    version(&waiting.release) < version(release) && waiting.file.exists()
+}
+
+/// The folder and the source made up here serve the tests of `updater` too.
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::update::install::Stuck;
+    use std::cell::Cell;
+    use std::io::{BufRead, BufReader, Write};
+
+    pub const HOUR: u64 = 3600;
+    pub const NOW: u64 = 1_800_000_000;
+    pub const RUNNING: Version = Version(2, 2, 0);
+    pub const NEWER: Version = Version(2, 3, 0);
+
+    /// `updates/` of one test, next to the folder its AppImage would be in.
+    pub struct Folder(PathBuf);
+
+    impl Folder {
+        pub fn new(name: &str) -> Folder {
+            let path = std::env::temp_dir().join(format!("tangle-update-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(path.join("updates")).unwrap();
+            Folder(path)
+        }
+
+        pub fn updates(&self) -> PathBuf {
+            self.0.join("updates")
+        }
+
+        pub fn install(&self) -> Install {
+            Install::AppImage(self.0.join("Tangle.AppImage"))
+        }
+
+        pub fn updater(&self) -> Updater {
+            Updater::new(self.updates(), self.install(), RUNNING, true, NOW, Box::new(|| {}))
+        }
+
+        /// Puts a file in `updates/`, as a finished download would.
+        pub fn put(&self, name: &str) -> PathBuf {
+            let path = self.updates().join(name);
+            std::fs::write(&path, "x").unwrap();
+            path
+        }
+
+        /// `version` downloaded an hour ago.
+        pub fn waiting(&self, version: &str) -> Waiting {
+            Waiting { release: release(version), file: self.put(version), since: NOW - HOUR }
+        }
+
+        /// An updater that finds `version` downloaded.
+        pub fn holding(&self, version: &str) -> Updater {
+            let record = Record { waiting: Some(self.waiting(version)), last_ok: NOW - HOUR, ..Record::default() };
+            record.save(&self.updates()).unwrap();
+            self.updater()
+        }
+
+        pub fn saved(&self) -> Record {
+            Record::load(&self.updates())
+        }
+
+        pub fn names(&self) -> Vec<String> {
+            let entries = std::fs::read_dir(self.updates()).unwrap();
+            let mut names: Vec<String> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+
+        pub fn log(&self) -> String {
+            std::fs::read_to_string(self.updates().join("log.txt")).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub fn release(version: &str) -> Release {
+        Release { version: version.into(), name: "app".into(), size: 200, sha256: "0".repeat(64) }
+    }
+
+    pub type Fetch<'a> = Box<dyn Fn(&Release) -> Result<PathBuf, String> + 'a>;
+
+    /// Answers with what a test says, and counts the downloads.
+    pub struct Fake<'a> {
+        latest: Result<Release, String>,
+        fetch: Fetch<'a>,
+        pub fetched: Cell<u32>,
+    }
+
+    impl<'a> Fake<'a> {
+        pub fn new(version: &str, fetch: impl Fn(&Release) -> Result<PathBuf, String> + 'a) -> Self {
+            Fake { latest: Ok(release(version)), fetch: Box::new(fetch), fetched: Cell::new(0) }
+        }
+
+        /// A release whose download works.
+        pub fn good(folder: &'a Folder, version: &str) -> Self {
+            Fake::new(version, |release| Ok(folder.put(&release.version)))
+        }
+
+        pub fn unreachable() -> Self {
+            Fake { latest: Err("a login page".into()), ..Fake::new("2.3.0", |_| panic!("nothing to fetch")) }
+        }
+    }
+
+    impl Source for Fake<'_> {
+        fn latest(&self) -> Result<Release, String> {
+            self.latest.clone()
+        }
+
+        fn fetch(&self, release: &Release) -> Result<PathBuf, String> {
+            self.fetched.set(self.fetched.get() + 1);
+            (self.fetch)(release)
+        }
+    }
+
+    // One check on its own.
+
+    #[test]
+    fn nothing_newer() {
+        let folder = Folder::new("nothing-newer");
+        for version in ["2.2.0", "2.1.9"] {
+            let source = Fake::good(&folder, version);
+            let mut record = Record { stale_noted: true, ..Record::default() };
+            assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Newest);
+            assert_eq!((record.last_ok, record.last_try, record.stale_noted), (NOW, NOW, false));
+            assert_eq!(record.waiting, None);
+            assert_eq!(source.fetched.get(), 0);
+        }
+    }
+
+    #[test]
+    fn a_newer_one_is_fetched_and_waits() {
+        let folder = Folder::new("fetched");
+        let mut record = Record::default();
+        let status = check(&mut record, &folder.install(), RUNNING, NOW, &Fake::good(&folder, "2.3.0"));
+        assert_eq!(status, Status::Ready(NEWER));
+        let file = folder.updates().join("2.3.0");
+        assert_eq!(record.waiting, Some(Waiting { release: release("2.3.0"), file, since: NOW }));
+        assert_eq!((record.last_ok, record.partial), (NOW, false));
+    }
+
+    #[test]
+    fn a_login_page_is_not_an_update() {
+        let folder = Folder::new("login-page");
+        let waiting = folder.waiting("2.3.0");
+        let mut record = Record { last_ok: 5, waiting: Some(waiting.clone()), ..Record::default() };
+        let status = check(&mut record, &folder.install(), RUNNING, NOW, &Fake::unreachable());
+        assert_eq!(status, Status::Failed { last_ok: 5 });
+        assert_eq!((record.last_ok, record.last_try), (5, NOW));
+        assert_eq!(record.waiting, Some(waiting));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_replaced() {
+        let folder = Folder::new("stuck");
+        let source = Fake::good(&folder, "2.3.0");
+        let install = Install::AppImage(folder.0.join("not-there/Tangle.AppImage"));
+        let mut record = Record::default();
+        let status = check(&mut record, &install, RUNNING, NOW, &source);
+        assert_eq!(status, Status::Stuck(NEWER, Stuck::ReadOnly));
+        assert_eq!(source.fetched.get(), 0);
+    }
+
+    #[test]
+    fn given_up_is_not_fetched_again() {
+        let folder = Folder::new("given-up");
+        let source = Fake::good(&folder, "2.3.0");
+        let mut record = Record { waiting: Some(folder.waiting("2.3.0")), ..Record::default() };
+        record.tries.insert("2.3.0".into(), 3);
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::GaveUp(NEWER));
+        assert_eq!(source.fetched.get(), 0);
+        // It will never be switched to, so nobody is to be asked to restart.
+        assert_eq!(record.waiting, None);
+    }
+
+    #[test]
+    fn one_already_waiting_is_not_fetched_again() {
+        let folder = Folder::new("already-waiting");
+        let source = Fake::good(&folder, "2.3.0");
+        let waiting = folder.waiting("2.3.0");
+        let mut record = Record { waiting: Some(waiting.clone()), ..Record::default() };
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Ready(NEWER));
+        assert_eq!(source.fetched.get(), 0);
+        assert_eq!(record.waiting, Some(waiting.clone()));
+
+        // The same version with another file in it is another release.
+        let source = Fake { latest: Ok(Release { size: 300, ..release("2.3.0") }), ..Fake::good(&folder, "2.3.0") };
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Ready(NEWER));
+        assert_eq!(source.fetched.get(), 1);
+        assert_eq!(record.waiting.unwrap().release.size, 300);
+    }
+
+    // The real source, against a server on this machine.
+
+    #[test]
+    fn a_signed_release_is_found_and_fetched() {
+        const BODY: &[u8] = b"the new program";
+        const SHA: &str = "cb7fbcc757ef13dcbd37dbfbf0a4e0aface09c74da509a7169b18d9a25d97208";
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
+        let list = format!(
+            r#"{{"version":"2.3.0","files":{{"{}":{{"name":"app","size":{},"sha256":"{SHA}"}}}}}}"#,
+            manifest::system(),
+            BODY.len()
+        );
+        let signature = minisign::sign(Some(&pair.pk), &pair.sk, list.as_bytes(), None, None).unwrap().into_string();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
+                let (status, body) = match head.split(' ').nth(1).unwrap() {
+                    "/latest/download/update.json" => ("200 OK", list.as_bytes()),
+                    "/latest/download/update.json.minisig" => ("200 OK", signature.as_bytes()),
+                    "/download/v2.3.0/app" => ("200 OK", BODY),
+                    _ => ("404 Not Found", &b""[..]),
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let folder = Folder::new("real");
+        let updater = folder.updater();
+        let key = pair.pk.to_base64();
+        let mut source = Releases { base: &base, keys: vec![], updater: &updater, generation: 0 };
+        updater.turn(0, &source, &|| NOW);
+        assert_eq!(updater.status(), Status::Failed { last_ok: 0 });
+
+        source.keys = vec![&key];
+        updater.turn(0, &source, &|| NOW);
+        assert_eq!(updater.status(), Status::Ready(NEWER));
+        let file = folder.saved().waiting.unwrap().file;
+        assert_eq!(std::fs::read(&file).unwrap(), BODY);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+    }
+}

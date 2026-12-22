@@ -51,7 +51,7 @@ pub struct Attempt {
 /// field missing from `Record` itself is filled in. `Attempt`, `Waiting` and
 /// `Release` have no such default: a field added to one of them later needs its
 /// own, or the whole record is unreadable right after an update.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
     pub last_try: u64,
@@ -184,7 +184,7 @@ pub fn log(line: &str) {
     log_in(&dir(), line);
 }
 
-fn log_in(dir: &Path, line: &str) {
+pub(super) fn log_in(dir: &Path, line: &str) {
     let path = dir.join("log.txt");
     let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
     let mut end = line.len().min(LINE_LIMIT);

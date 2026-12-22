@@ -33,6 +33,12 @@ CI runs both on every push to `master`. `TANGLE_DEBUG=1` logs input, actions
 and page requests to stderr. `TANGLE_FRAME=1` puts the system's window frame
 back.
 
+`TANGLE_UPDATE_URL=http://127.0.0.1:8000` looks for updates there instead of on
+GitHub, one second after launch and then every minute. It expects
+`latest/download/update.json`, the same with `.minisig`, and
+`download/v<version>/<file>`. The list must still be signed with a key the
+build knows, and a copy that is updated by hand still doesn't look.
+
 The Mac and Windows code can be type-checked from Linux:
 
 ```sh

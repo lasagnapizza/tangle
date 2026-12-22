@@ -16,10 +16,13 @@ pub mod manifest;
 pub mod record;
 mod updater;
 
+pub use check::RELEASES;
+
 use crate::store::now_secs;
 use install::{Install, Stuck, Surroundings};
 use manifest::Version;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use updater::Updater;
 
 /// Where things stand, for Settings to say.
@@ -53,6 +56,9 @@ pub enum Note {
 
 /// Empty in a copy that is updated by hand.
 static UPDATER: OnceLock<Updater> = OnceLock::new();
+
+/// Whether Tangle opens again once it has closed.
+static RESTART: AtomicBool = AtomicBool::new(false);
 
 /// Starts looking for updates, if this copy can do anything with one. Only one
 /// Tangle to a data folder may call this: two would write over each other.
@@ -95,6 +101,11 @@ pub fn first_frame() {
     if let Some(updater) = UPDATER.get() {
         updater.first_frame();
     }
+}
+
+/// Open Tangle again after the quit that is about to happen.
+pub fn restart_after_quit() {
+    RESTART.store(true, Ordering::Relaxed);
 }
 
 /// Tangle is closing. From here on the thread leaves the record and the files

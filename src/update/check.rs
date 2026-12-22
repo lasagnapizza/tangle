@@ -10,7 +10,7 @@ use super::updater::Updater;
 use super::{Status, fetch};
 use std::path::PathBuf;
 
-pub(super) const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
+pub const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
 
 /// Where releases come from, so that a test can say what is there.
 pub(super) trait Source {

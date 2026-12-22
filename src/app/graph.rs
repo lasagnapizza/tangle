@@ -829,6 +829,10 @@ impl Tangle {
                 Action::Quit => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                Action::RestartToUpdate => {
+                    update::restart_after_quit();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 Action::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
                 Action::ToggleMaximize => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized)),
                 Action::Fit => self.fit_all(),

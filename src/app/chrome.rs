@@ -4,6 +4,8 @@
 
 use super::*;
 use super::graph::ellipsize;
+use crate::update::install::Stuck;
+use crate::update::{Note, Status};
 use egui::{Align, Align2, FontId, Layout, RichText, Stroke, StrokeKind};
 
 impl Tangle {
@@ -612,7 +614,35 @@ impl Tangle {
 
     // ---- toasts ---------------------------------------------------------
 
+    /// What there is to say about updates becomes a toast. Asked once a second,
+    /// and first a second after the first frame: opening a board can take up
+    /// the frames after it, and a toast would run out its time unseen.
+    pub(super) fn follow_updates(&mut self, ctx: &egui::Context, now: f64) {
+        if self.restart_when_ready && matches!(update::status(), Status::Ready(_)) {
+            self.restart_when_ready = false;
+            self.actions.push(Action::RestartToUpdate);
+        }
+
+        let scene = Scene {
+            focused: ctx.input(|i| i.focused),
+            minimized: ctx.input(|i| i.viewport().minimized.unwrap_or(false)),
+            dialog: self.modal_open(),
+            reading: self.expanded.is_some(),
+            flying: self.fly.is_some(),
+        };
+        if !scene.takes_a_note(self.note_asked, now) {
+            return;
+        }
+        self.note_asked = Some(now);
+        if let Some(note) = update::note(store::now_secs()) {
+            let (text, button) = update_toast(&note);
+            self.toast(text, Some(button));
+        }
+    }
+
     pub(super) fn draw_toasts(&mut self, ctx: &egui::Context, now: f64) {
+        /// How tall the button in a toast is.
+        const OFFER: f32 = 26.0;
         // Toasts that offer something (Undo, Show) stay longer.
         let life = |t: &Toast| if t.action.is_some() { 8.0 } else { 4.0 };
         self.toasts.retain(|t| now - t.born < life(t));
@@ -640,6 +670,10 @@ impl Tangle {
                             .inner_margin(egui::Margin { left: 18, right: 8, top: 6, bottom: 6 })
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    if t.action.is_some() {
+                                        // Or the words are centred on a row that has yet to grow, and sit too high.
+                                        ui.set_min_height(OFFER);
+                                    }
                                     ui.label(RichText::new(&t.text).color(CHALK));
                                     if t.action.is_none() {
                                         ui.add_space(4.0);
@@ -648,6 +682,7 @@ impl Tangle {
                                         ui.add_space(6.0);
                                         let offer = egui::Button::new(RichText::new(label).color(NIGHT).font(FontId::new(13.5, display())))
                                             .fill(THREAD)
+                                            .min_size(vec2(0.0, OFFER))
                                             .corner_radius(99.0);
                                         if ui.add(offer).clicked() {
                                             run = Some((i, action.clone()));
@@ -781,6 +816,9 @@ impl Tangle {
         cmd("Undo", "Ctrl+Z", Action::Undo);
         cmd("Redo", "Ctrl+Shift+Z", Action::Redo);
         cmd("Select all cards", "Ctrl+A", Action::SelectAll);
+        if matches!(update::status(), Status::Ready(_)) {
+            cmd("Restart to update", "", Action::RestartToUpdate);
+        }
         cmd("Quit", "Ctrl+Q", Action::Quit);
 
         if q.is_empty() {
@@ -957,6 +995,9 @@ impl Tangle {
         let mut search = self.search.clone();
         let mut live = self.live_pages;
         let mut minimap = self.show_minimap;
+        let mut updates = self.updates;
+        let status = update::status();
+        let mut run = None;
         let mut done = false;
         let mut reset_sizes = false;
         let modal = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
@@ -990,6 +1031,24 @@ impl Tangle {
 
                 ui.label("Minimap");
                 ui.checkbox(&mut minimap, "Show it in the corner");
+                ui.end_row();
+
+                ui.label("Updates");
+                ui.vertical(|ui| {
+                    ui.set_max_width(250.0);
+                    if status != Status::ByHand {
+                        ui.checkbox(&mut updates, "Keep Tangle up to date");
+                    }
+                    let (line, button) = update_line(&status, store::now_secs());
+                    if !line.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(line).size(12.0).color(DIM)).wrap());
+                    }
+                    if let Some((label, action)) = button
+                        && ui.button(label).clicked()
+                    {
+                        run = Some(action);
+                    }
+                });
                 ui.end_row();
 
                 ui.label("Text sizes");
@@ -1045,12 +1104,21 @@ impl Tangle {
             self.show_minimap = minimap;
             changed = true;
         }
+        if updates != self.updates {
+            self.updates = updates;
+            update::set_enabled(updates);
+            changed = true;
+        }
         if reset_sizes {
             self.text_sizes.clear();
             changed = true;
         }
         if changed {
             self.save_state();
+        }
+        if let Some(action) = run {
+            self.actions.push(action);
+            done = true;
         }
         if done {
             self.settings_open = false;
@@ -1114,6 +1182,77 @@ impl Tangle {
             Some(false) => self.confirm_delete = None,
             None => {}
         }
+    }
+}
+
+/// What decides whether a note about updates would be seen, and be welcome, if
+/// it showed now. A note counts as told once it has been asked for.
+#[derive(Clone, Copy)]
+struct Scene {
+    focused: bool,
+    minimized: bool,
+    dialog: bool,
+    /// A page fills the window.
+    reading: bool,
+    /// The camera is on its way somewhere, and so are the eyes.
+    flying: bool,
+}
+
+impl Scene {
+    /// `asked` is when a note was last asked for, None before the first frame.
+    fn takes_a_note(self, asked: Option<f64>, now: f64) -> bool {
+        asked.is_some_and(|asked| now - asked >= 1.0)
+            && self.focused
+            && !(self.minimized || self.dialog || self.reading || self.flying)
+    }
+}
+
+/// Where a version that Tangle can't install by itself is found.
+fn latest_release() -> Action {
+    Action::OpenUrl(format!("{}/latest", update::RELEASES))
+}
+
+/// What Settings says about updates, and the button that goes with it.
+fn update_line(status: &Status, now: u64) -> (String, Option<(&'static str, Action)>) {
+    let get_it = Some(("Get it", latest_release()));
+    match status {
+        Status::NotYet => ("Not checked yet.".into(), None),
+        Status::Newest => ("You have the newest version.".into(), None),
+        Status::Getting(version, percent) => (format!("Getting {version}, {percent}%"), None),
+        Status::Ready(version) => {
+            (format!("{version} is ready for the next time you open Tangle."), Some(("Restart now", Action::RestartToUpdate)))
+        }
+        Status::Stuck(version, Stuck::ReadOnly) => (format!("{version} is out, and this copy can't update itself."), get_it),
+        Status::Stuck(version, Stuck::NotInApplications) => {
+            (format!("{version} is out. Move Tangle to Applications to get updates."), get_it)
+        }
+        Status::GaveUp(version) => (format!("{version} could not be installed."), get_it),
+        Status::Failed { last_ok: 0 } => ("Couldn't check. It hasn't worked yet.".into(), None),
+        Status::Failed { last_ok } => {
+            // A time in the future is a clock that was moved.
+            let when = match now.saturating_sub(*last_ok) / (24 * 60 * 60) {
+                0 => "earlier today".into(),
+                1 => "yesterday".into(),
+                days => format!("{days} days ago"),
+            };
+            (format!("Couldn't check. Last time it worked: {when}."), None)
+        }
+        Status::Off => (String::new(), None),
+        Status::ByHand => ("This copy is updated by hand.".into(), Some(("Releases", latest_release()))),
+    }
+}
+
+/// A note about updates as a toast: its words and its button.
+fn update_toast(note: &Note) -> (String, (&'static str, Action)) {
+    match note {
+        Note::Updated(version) => {
+            let notes = Action::OpenUrl(format!("{}/tag/v{version}", update::RELEASES));
+            (format!("Updated to {version}"), ("What's new", notes))
+        }
+        Note::Restart(version) => (format!("Tangle {version} is ready"), ("Restart now", Action::RestartToUpdate)),
+        // As Settings says it.
+        Note::Stuck(version, why) => (update_line(&Status::Stuck(*version, *why), 0).0, ("Get it", latest_release())),
+        Note::Stale => ("Tangle hasn't been able to look for updates for a month".into(), ("Get it", latest_release())),
     }
 }
 
@@ -1405,6 +1544,7 @@ fn fuzzy(query: &str, text: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::manifest::Version;
 
     #[test]
     fn ctrl_k_opens_an_address_as_a_new_page() {
@@ -1471,5 +1611,94 @@ mod tests {
     #[test]
     fn with_next_to_no_room_it_steps_aside() {
         assert!(field_rect(window(520.0), 300.0, 400.0).is_none());
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+    const NOW: u64 = 1_800_000_000;
+    const NEWER: Version = Version(2, 2, 0);
+    const CLEAR: Scene = Scene { focused: true, minimized: false, dialog: false, reading: false, flying: false };
+
+    fn latest() -> Action {
+        Action::OpenUrl("https://github.com/lasagnapizza/tangle/releases/latest".into())
+    }
+
+    #[test]
+    fn what_settings_says_about_updates() {
+        let failed = Status::Failed { last_ok: NOW - 3 * DAY };
+        let get_it = Some(("Get it", latest()));
+        let rows = [
+            (Status::NotYet, "Not checked yet.", None),
+            (Status::Newest, "You have the newest version.", None),
+            (Status::Getting(NEWER, 40), "Getting 2.2.0, 40%", None),
+            (Status::Ready(NEWER), "2.2.0 is ready for the next time you open Tangle.", Some(("Restart now", Action::RestartToUpdate))),
+            (Status::Stuck(NEWER, Stuck::ReadOnly), "2.2.0 is out, and this copy can't update itself.", get_it.clone()),
+            (Status::Stuck(NEWER, Stuck::NotInApplications), "2.2.0 is out. Move Tangle to Applications to get updates.", get_it.clone()),
+            (Status::GaveUp(NEWER), "2.2.0 could not be installed.", get_it),
+            (failed, "Couldn't check. Last time it worked: 3 days ago.", None),
+            (Status::Off, "", None),
+            (Status::ByHand, "This copy is updated by hand.", Some(("Releases", latest()))),
+        ];
+        for (status, line, button) in rows {
+            assert_eq!(update_line(&status, NOW), (line.to_string(), button), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn when_a_check_last_worked() {
+        let line = |last_ok| update_line(&Status::Failed { last_ok }, NOW).0;
+        for (last_ok, when) in [
+            (NOW, "earlier today"),
+            (NOW - DAY + 1, "earlier today"),
+            // The clock was moved.
+            (NOW + 5 * DAY, "earlier today"),
+            (NOW - DAY, "yesterday"),
+            (NOW - 2 * DAY + 1, "yesterday"),
+            (NOW - 2 * DAY, "2 days ago"),
+            (NOW - 40 * DAY, "40 days ago"),
+        ] {
+            assert_eq!(line(last_ok), format!("Couldn't check. Last time it worked: {when}."));
+        }
+        assert_eq!(line(0), "Couldn't check. It hasn't worked yet.");
+    }
+
+    #[test]
+    fn what_a_note_about_updates_says() {
+        let notes = Action::OpenUrl("https://github.com/lasagnapizza/tangle/releases/tag/v2.2.0".into());
+        let rows = [
+            (Note::Updated(NEWER), "Updated to 2.2.0", ("What's new", notes)),
+            (Note::Restart(NEWER), "Tangle 2.2.0 is ready", ("Restart now", Action::RestartToUpdate)),
+            (Note::Stuck(NEWER, Stuck::ReadOnly), "2.2.0 is out, and this copy can't update itself.", ("Get it", latest())),
+            (
+                Note::Stuck(NEWER, Stuck::NotInApplications),
+                "2.2.0 is out. Move Tangle to Applications to get updates.",
+                ("Get it", latest()),
+            ),
+            (Note::Stale, "Tangle hasn't been able to look for updates for a month", ("Get it", latest())),
+        ];
+        for (note, text, button) in rows {
+            assert_eq!(update_toast(&note), (text.to_string(), button), "{note:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_is_asked_for_once_a_second() {
+        // Not before the first frame, which counts as having asked.
+        assert!(!CLEAR.takes_a_note(None, 50.0));
+        assert!(!CLEAR.takes_a_note(Some(50.0), 50.9));
+        assert!(CLEAR.takes_a_note(Some(50.0), 51.0));
+    }
+
+    #[test]
+    fn a_note_waits_until_it_would_be_seen() {
+        assert!(CLEAR.takes_a_note(Some(0.0), 50.0));
+        for hidden in [
+            Scene { focused: false, ..CLEAR },
+            Scene { minimized: true, ..CLEAR },
+            Scene { dialog: true, ..CLEAR },
+            Scene { reading: true, ..CLEAR },
+            Scene { flying: true, ..CLEAR },
+        ] {
+            assert!(!hidden.takes_a_note(Some(0.0), 50.0));
+        }
     }
 }

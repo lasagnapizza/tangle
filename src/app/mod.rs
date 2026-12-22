@@ -20,6 +20,7 @@ mod theme;
 use crate::browser::Shared;
 use chrome::Field;
 use crate::store::{self, BoardInfo, Kind, SavedNode};
+use crate::update;
 use cef::*;
 use egui::{Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, TextureHandle, Vec2, pos2, vec2};
 use std::collections::HashMap;
@@ -330,6 +331,8 @@ enum Drag {
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
     Quit,
+    /// Quit, switch to the version that is ready, and open again.
+    RestartToUpdate,
     /// The window's own buttons, for a window with no frame to carry them.
     Minimize,
     ToggleMaximize,
@@ -533,6 +536,10 @@ pub struct Tangle {
     hint_since: f64,
     favicons: HashMap<String, Option<TextureHandle>>,
     toasts: Vec<Toast>,
+    /// When a note about updates was last asked for. None until the first frame.
+    note_asked: Option<f64>,
+    /// For testing: restart as soon as an update is ready.
+    restart_when_ready: bool,
     palette: Option<Palette>,
     find: Option<FindBar>,
     layout_anim: Option<LayoutAnim>,
@@ -614,6 +621,8 @@ impl Tangle {
             hint_since: 0.0,
             favicons: HashMap::new(),
             toasts: Vec::new(),
+            note_asked: None,
+            restart_when_ready: restart_when_ready(),
             palette: None,
             find: None,
             layout_anim: None,
@@ -648,6 +657,7 @@ impl Tangle {
             app.boards.iter().map(|b| b.id).min().unwrap_or(1)
         };
         app.load_board(id);
+        update::start(app.ctx.clone(), app.updates);
         app
     }
 
@@ -698,6 +708,14 @@ impl Tangle {
 /// move it and carry its buttons. TANGLE_FRAME puts the system's frame back.
 pub fn frameless() -> bool {
     std::env::var_os("TANGLE_FRAME").is_none()
+}
+
+/// TANGLE_UPDATE_RESTART=1 stands in for a click on "Restart now", for testing.
+/// It needs a server of one's own, so that left set by accident it never closes
+/// a Tangle in use.
+fn restart_when_ready() -> bool {
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    set("TANGLE_UPDATE_URL").is_some() && set("TANGLE_UPDATE_RESTART").is_some_and(|value| value == "1")
 }
 
 /// Whether the app resizes the window by its edges itself. The Mac keeps its
@@ -895,6 +913,11 @@ impl eframe::App for Tangle {
                     if debug() {
                         eprintln!("tangle: first frame, canvas {:?}, ppp {}", self.canvas, self.ppp);
                     }
+                    // Every board has a first frame. Only that of the first one says that this version works.
+                    if self.note_asked.is_none() {
+                        update::first_frame();
+                        self.note_asked = Some(now);
+                    }
                     if self.fit_on_open {
                         self.fit_on_open = false;
                         self.fit_all();
@@ -923,6 +946,7 @@ impl eframe::App for Tangle {
         self.floating(&ctx);
         self.draw_menu(&ctx);
         self.draw_find(&ctx);
+        self.follow_updates(&ctx, now);
         self.draw_toasts(&ctx, now);
         self.draw_palette(&ctx);
         self.draw_settings(&ctx);

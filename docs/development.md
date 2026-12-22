@@ -37,7 +37,9 @@ back.
 GitHub, one second after launch and then every minute. It expects
 `latest/download/update.json`, the same with `.minisig`, and
 `download/v<version>/<file>`. The list must still be signed with a key the
-build knows, and a copy that is updated by hand still doesn't look.
+build knows, and a copy that is updated by hand still doesn't look. With
+`TANGLE_UPDATE_RESTART=1` as well, Tangle restarts by itself as soon as an
+update is ready. On its own that one does nothing.
 
 The Mac and Windows code can be type-checked from Linux:
 

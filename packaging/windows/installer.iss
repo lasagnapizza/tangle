@@ -22,6 +22,8 @@ AppVersion={#AppVersion}
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; Windows 10, the oldest this Chromium supports.
+MinVersion=10.0
 #if Arch == "arm64"
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
@@ -50,3 +52,74 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\tangle.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// Tangle updates itself by running this installer with /update=1, and with
+// /relaunch=1 to be opened again afterwards. None of what follows happens in
+// an install a person runs.
+
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
+// Windows will not let a running program's files be opened for writing, so a
+// file that opens with nobody else let in is one no copy of Tangle is using.
+// A file that is not there holds nothing up.
+function IsFree(const Name: String): Boolean;
+var
+  Path: String;
+  Stream: TFileStream;
+begin
+  Path := ExpandConstant('{app}\') + Name;
+  Result := not FileExists(Path);
+  if Result then
+    exit;
+  try
+    Stream := TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive);
+    Stream.Free;
+    Result := True;
+  except
+    Result := False;
+  end;
+end;
+
+// Tangle may still be closing, or a second one may be running from the same
+// folder. Giving up here ends the update before any file has changed, where
+// failing later would leave a mix of old and new.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Tries: Integer;
+begin
+  Result := '';
+  if not Updating then
+    exit;
+  // 120 waits of 250 ms make 30 s.
+  Tries := 0;
+  while not (IsFree('tangle.exe') and IsFree('libcef.dll')) do
+  begin
+    if Tries = 120 then
+    begin
+      Result := 'Tangle Browser is still running.';
+      exit;
+    end;
+    Sleep(250);
+    Tries := Tries + 1;
+  end;
+end;
+
+// Tangle closed itself to be updated, so it comes back whether or not the
+// update worked.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if not Updating or (ExpandConstant('{param:relaunch|0}') <> '1') then
+    exit;
+  try
+    Exec(ExpandConstant('{app}\tangle.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  except
+    // Setup can end before it knows the folder, and then asking for it fails.
+    Log('Tangle was not started again: ' + GetExceptionMessage);
+  end;
+end;

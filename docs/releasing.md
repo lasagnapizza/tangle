@@ -131,4 +131,10 @@ this repository's releases or the connection to them.
 
 If both keys are lost, make two new ones. Everyone has to install the next
 release by hand: installed copies refuse it, and after 30 days of that they
-offer the download page.
+offer the download page. A tag normally fails when installed copies don't know
+the first key. To let this one through, add this line to
+`packaging/update-keys.txt`, and take it out again after the release:
+
+```
+# Everyone has to install this one by hand.
+```

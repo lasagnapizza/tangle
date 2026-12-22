@@ -138,8 +138,13 @@ pub fn read(json: &[u8], signature: &str, keys: &[&str], system: &str) -> Result
 /// `TANGLE_UPDATE_KEYS` if it was set then, otherwise the ones in the repo.
 /// One key to a line.
 pub fn keys() -> Vec<&'static str> {
-    let text = option_env!("TANGLE_UPDATE_KEYS").unwrap_or(include_str!("../../packaging/update-keys.txt"));
-    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect()
+    keys_in(option_env!("TANGLE_UPDATE_KEYS").unwrap_or(include_str!("../../packaging/update-keys.txt")))
+}
+
+/// Without the comments, or a file with nothing else in it would look like keys.
+fn keys_in(text: &str) -> Vec<&str> {
+    let is_key = |line: &&str| !(line.is_empty() || line.starts_with('#') || line.starts_with("untrusted comment:"));
+    text.lines().map(str::trim).filter(is_key).collect()
 }
 
 /// What `update.json` calls the system this copy runs on, empty where no
@@ -295,15 +300,17 @@ mod tests {
         assert_eq!(read_signed(&json), Err(Refusal::NotForThisSystem));
     }
 
+    #[test]
+    fn comments_are_no_keys() {
+        assert_eq!(keys_in("# why\r\n\n untrusted comment: x\n RWQ1 \r\nRWQ2"), ["RWQ1", "RWQ2"]);
+        assert!(keys_in("# Everyone has to install this one by hand.\n").is_empty());
+    }
+
     /// A line that is no key is skipped without a word, so a slip in the file
     /// would only show when a release can't be read.
     #[test]
     fn the_keys_in_the_repo_are_keys() {
-        let lines: Vec<&str> = include_str!("../../packaging/update-keys.txt")
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("untrusted comment:"))
-            .collect();
+        let lines = keys_in(include_str!("../../packaging/update-keys.txt"));
         for line in &lines {
             assert!(PublicKey::from_base64(line).is_ok(), "not a public key: {line}");
         }

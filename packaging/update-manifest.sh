@@ -37,9 +37,8 @@ fi
 # The first line that is a key is the one in use. Without it no installed copy
 # could read this release, so there is no point in signing anything.
 keys="${TANGLE_UPDATE_KEYS-$(cat "$(dirname "$0")/update-keys.txt")}"
-first="$(printf '%s\n' "$keys" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
-  grep -Ev '^($|#|untrusted comment:)' | head -n 1 || true)"
-[ -n "$first" ] || die "There is no public key in packaging/update-keys.txt (or TANGLE_UPDATE_KEYS), so no installed copy could read this release."
+first="$(printf '%s\n' "$keys" | "$(dirname "$0")/update-keys.sh" first 2> /dev/null)" ||
+  die "There is no public key in packaging/update-keys.txt (or TANGLE_UPDATE_KEYS), so no installed copy could read this release."
 
 sha256() {
   # A Mac has the second and not the first.

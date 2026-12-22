@@ -56,8 +56,33 @@ jobs:
       - name: Check that there is a key to check the release with
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          if ! grep -qvE '^[[:space:]]*($|#|untrusted comment:)' packaging/update-keys.txt; then
+          if ! packaging/update-keys.sh first < packaging/update-keys.txt; then
             echo "::error::There is no public key in packaging/update-keys.txt, so no installed copy could read this release."
+            exit 1
+          fi
+
+      # A key that is new to everybody would pass all other checks, and every
+      # installed copy would then refuse the release.
+      - name: Check that installed copies know that key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The one that installed copies are sent to. Nothing if none is published.
+          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isLatest \
+            --jq '.[] | select(.isLatest) | .tagName')"
+          before="$RUNNER_TEMP/keys-before.txt"
+          : > "$before"
+          if [ -n "$newest" ]; then
+            git fetch --quiet --depth 1 origin "refs/tags/$newest"
+            # Releases from before there were updates don't have the file.
+            if git cat-file -e FETCH_HEAD:packaging/update-keys.txt 2> /dev/null; then
+              git show FETCH_HEAD:packaging/update-keys.txt > "$before"
+            fi
+          fi
+          echo "Newest release: ${newest:-none}"
+          if ! packaging/update-keys.sh known "$before" < packaging/update-keys.txt; then
+            echo "::error::Installed copies would refuse this release. See \"The keys\" in docs/releasing.md."
             exit 1
           fi
 

@@ -7,6 +7,7 @@ mod icon;
 mod keys;
 mod mark;
 mod store;
+mod update;
 mod wheel;
 
 use cef::{args::Args, *};

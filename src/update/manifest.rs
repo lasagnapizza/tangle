@@ -66,11 +66,13 @@ pub enum Refusal {
     NotForThisSystem,
 }
 
-/// `update.json` as it is written: a file for every system.
+/// `update.json` as it is written: a file for every system. An entry is only
+/// looked at by the system it is for, so that a later release can say something
+/// new about another one without every old copy refusing the whole list.
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
-    files: BTreeMap<String, File>,
+    files: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -104,10 +106,11 @@ pub fn read(json: &[u8], signature: &str, keys: &[&str], system: &str) -> Result
     }
 
     let mut manifest: Manifest = serde_json::from_slice(json).map_err(|_| Refusal::Unreadable)?;
-    if manifest.version.parse::<Version>().is_err() || !manifest.files.values().all(File::makes_sense) {
+    if manifest.version.parse::<Version>().is_err() {
         return Err(Refusal::Unreadable);
     }
     let file = manifest.files.remove(system).ok_or(Refusal::NotForThisSystem)?;
+    let file: File = serde_json::from_value(file).ok().filter(File::makes_sense).ok_or(Refusal::Unreadable)?;
     Ok(Release { version: manifest.version, name: file.name, size: file.size, sha256: file.sha256 })
 }
 
@@ -239,6 +242,31 @@ mod tests {
         ] {
             assert_eq!(read_signed(json.as_bytes()), Err(Refusal::Unreadable), "{json}");
         }
+    }
+
+    /// Copies of today will read the lists of years from now. What a list says
+    /// about other systems, and what it says beyond this, is none of their business.
+    #[test]
+    fn only_the_entry_for_this_system_counts() {
+        let ours = file("x", 1, &digest());
+        for other in [r#""soon""#, "7", "null", "[1]", r#"{"url":"x"}"#, &file("../x", 0, "no digest")] {
+            let json = update_json(&[("linux-x86_64", ours.clone()), ("macos-arm64", other.into())]);
+            assert_eq!(read_signed(&json).unwrap().name, "x", "{other}");
+            // Nothing for this system is not the same as a list that makes no sense.
+            let json = update_json(&[("macos-arm64", other.into())]);
+            assert_eq!(read_signed(&json), Err(Refusal::NotForThisSystem), "{other}");
+            let json = update_json(&[("linux-x86_64", other.into()), ("macos-arm64", ours.clone())]);
+            assert_eq!(read_signed(&json), Err(Refusal::Unreadable), "{other}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_passed_over() {
+        let ours = file("x", 1, &digest()).replace(r#""size""#, r#""parts":[{"at":0}],"size""#);
+        let json = String::from_utf8(update_json(&[("linux-x86_64", ours)])).unwrap();
+        let json = json.replace(r#""files""#, r#""notes":{"en":"New"},"since":3,"files""#);
+        let release = Release { version: "2.2.0".into(), name: "x".into(), size: 1, sha256: digest() };
+        assert_eq!(read_signed(json.as_bytes()), Ok(release), "{json}");
     }
 
     #[test]

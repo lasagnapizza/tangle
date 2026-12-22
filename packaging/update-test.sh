@@ -14,6 +14,8 @@
 #                        `rsign generate -E -W` or `minisign -G -W`.
 #   UPDATE_TEST_BROKEN   a third build, for the case `broken` only, made with
 #                        TANGLE_TEST_BROKEN=1 and any version above <old>.
+#   UPDATE_TEST_LOG      a file to copy updates/log.txt to at the end, however
+#                        it ends, before everything else is removed.
 #
 # Cases, one at a time:
 #
@@ -591,6 +593,8 @@ finish() {
   wait 2> /dev/null || true
   # Again, right before its folder goes.
   kill_all || true
+  # Before the folder that holds it goes, which on Windows let_go does.
+  [ -z "${UPDATE_TEST_LOG:-}" ] || cp "$data/updates/log.txt" "$UPDATE_TEST_LOG" 2> /dev/null || true
   let_go || true
   rm -rf "$work"
   exit "$result"

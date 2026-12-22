@@ -14,6 +14,9 @@ name: Release
 #
 # A release also gets update.json and its signature, which installed copies
 # read to update themselves. A tag needs the keys for that (docs/releasing.md).
+#
+# No release is opened unless an old version can update itself to this one, on
+# all three systems.
 
 on:
   push:
@@ -245,11 +248,202 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  # An installed copy that can't update stays behind for good, so every release
+  # first does it for real. Each system builds and tests on one machine, with a
+  # key made there and thrown away with it. Nothing built here is published: no
+  # secret, no cache saved, and no artifact that `publish` would download.
+  update:
+    name: Update on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    # Three builds, and then every case running into its own limit.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # What differs between the systems: the kind of file that is updated,
+        # the cases (+unpacked is an AppImage that can't be mounted), and the
+        # seconds each case gets.
+        include:
+          - name: Linux
+            system: linux
+            runner: ubuntu-22.04
+            download: .AppImage
+            cases: restart quit killed second broken by-hand restart+unpacked
+            limit: 240
+          - name: Windows
+            system: windows
+            runner: windows-2025
+            download: -setup.exe
+            cases: restart quit
+            limit: 420
+          - name: macOS
+            system: macos
+            runner: macos-15
+            download: .dmg
+            cases: restart quit broken
+            limit: 300
+    env:
+      DOWNLOAD: ${{ matrix.download }}
+      CASES: ${{ matrix.cases }}
+      LIMIT: ${{ matrix.limit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install what the test needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            xvfb imagemagick mesa-vulkan-drivers libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgbm1 libasound2 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2
+
+      - name: Decide where CEF goes
+        id: cef
+        run: |
+          home="$HOME"
+          if command -v cygpath >/dev/null; then home="$(cygpath -m "$HOME")"; fi
+          echo "CEF_PATH=$home/.local/share/cef" >> "$GITHUB_ENV"
+          echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      # CEF and the compiled crates are what `build` kept. Neither is saved from
+      # here, so nothing from this job gets into what is released.
+      - name: Bring back CEF from an earlier run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Bring back compiled crates from an earlier run
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build
+          save-if: false
+
+      # rsign2 0.6.6 only makes Ed25519 keys, the kind Tangle reads. Later
+      # versions make another kind unless told otherwise. The key has no
+      # password, and the builds trust it instead of the ones in the repository.
+      - name: Make a key for this run
+        run: |
+          cargo install rsign2 --version 0.6.6 --locked
+          mkdir -p trial
+          rsign generate -W -p trial/test.pub -s trial/test.key
+          echo "TANGLE_UPDATE_KEYS=$(tail -1 trial/test.pub | tr -d '\r')" >> "$GITHUB_ENV"
+
+      # 0.0.1 to update from, then this version, then this version made to fail
+      # for the case that needs it. Only Tangle itself is compiled again each
+      # time.
+      - name: Build the versions to update between
+        run: |
+          # perl, because sed differs between the systems. It changes only the
+          # package's own version, and leaves Windows' line ends alone.
+          real="$(perl -0ne 'print $1 if /^\[package\][^\[]*?^version = "([^"]*)"/m' Cargo.toml)"
+          versions="old new"
+          case " $CASES " in *" broken "*) versions="old new broken" ;; esac
+          for which in $versions; do
+            version="$real"
+            if [ "$which" = old ]; then version=0.0.1; fi
+            VERSION="$version" perl -0pi -e 's/^\[package\][^\[]*?^version = "\K[^"]*/$ENV{VERSION}/m' Cargo.toml
+            grep "^version = \"$version\"" Cargo.toml
+            if [ "$which" = broken ]; then export TANGLE_TEST_BROKEN=1; fi
+            packaging/${{ matrix.system }}.sh
+            mv dist/*"$DOWNLOAD" "trial/$which$DOWNLOAD"
+          done
+          ls -l trial
+
+      # Every case runs, and the job fails at the end if one did. What a failed
+      # case leaves in update-kept/ is its log and, where there is a desktop
+      # that could put a window in the way, pictures of it.
+      - name: Update for real
+        run: |
+          export UPDATE_TEST_KEY="$PWD/trial/test.key"
+          export UPDATE_TEST_BROKEN="$PWD/trial/broken$DOWNLOAD"
+
+          # macOS has no `timeout`. This ends the case and all it started, and
+          # says 124 however the script itself ended.
+          limited() {
+            if [ "$RUNNER_OS" != macOS ]; then
+              timeout --kill-after=60 "$LIMIT" "$@"
+              return
+            fi
+            perl -e '
+              my $seconds = shift;
+              my $pid = fork // die "fork: $!";
+              if (!$pid) { setpgrp; exec @ARGV; die "exec: $!" }
+              my $late = 0;
+              $SIG{ALRM} = sub { kill $late++ ? "KILL" : "TERM", -$pid; alarm 60 };
+              alarm $seconds;
+              waitpid $pid, 0;
+              exit($late ? 124 : $? ? 1 : 0)' "$LIMIT" "$@"
+          }
+
+          if [ "$RUNNER_OS" = Windows ]; then
+            cat > trial/pictures.ps1 <<'PS'
+          param([string]$Into)
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $Into = (Resolve-Path $Into).Path
+          for ($n = 1; Test-Path "$Into\taking"; $n++) {
+            Start-Sleep 3
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+            $picture.Save("$Into\$n.png")
+          }
+          PS
+          fi
+
+          # Takes pictures into the folder $1 for as long as $1/taking is there.
+          pictures() {
+            case "$RUNNER_OS" in
+              Windows) powershell -NoProfile -ExecutionPolicy Bypass -File trial/pictures.ps1 "$1" ;;
+              macOS)
+                n=0
+                while [ -e "$1/taking" ]; do
+                  sleep 3
+                  n=$((n + 1))
+                  screencapture -x "$1/$n.png" || true
+                done
+                ;;
+            esac
+          }
+
+          failed=()
+          for name in $CASES; do
+            echo "::group::$name"
+            kept="update-kept/$name"
+            mkdir -p "$kept"
+            touch "$kept/taking"
+            pictures "$kept" &
+            taking=$!
+            unpack=()
+            case "$name" in *+unpacked) unpack=(env APPIMAGE_EXTRACT_AND_RUN=1) ;; esac
+            passed=1
+            export UPDATE_TEST_LOG="$kept/log.txt"
+            limited ${unpack[@]+"${unpack[@]}"} \
+              packaging/update-test.sh "trial/old$DOWNLOAD" "trial/new$DOWNLOAD" "${name%+unpacked}" || passed=0
+            rm "$kept/taking"
+            wait "$taking" || true
+            if [ "$passed" = 1 ]; then rm -r "$kept"; else failed+=("$name"); fi
+            echo "::endgroup::"
+          done
+          [ "${#failed[@]}" -eq 0 ] || { echo "::error::Failed to update: ${failed[*]}"; exit 1; }
+
+      - name: Keep what the failed cases left
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-log-${{ matrix.system }}
+          path: update-kept
+          if-no-files-found: ignore
+          retention-days: 3
+
   publish:
     name: Draft release
     # The tags the build job has checked, and no others.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, update]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -13,6 +13,11 @@ release. Nothing is public until you publish the draft.
 To build without releasing, run the workflow by hand (Actions, Release, Run
 workflow). The files stay with that run for three days.
 
+Before it opens the draft, the workflow builds version 0.0.1 on each system and
+lets it update itself to the new one, with a throwaway key. If that fails, there
+is no release. GitHub is sometimes short of Mac machines: a job that never
+started is started again with "Re-run failed jobs".
+
 ## Signing the Mac app
 
 The workflow signs and notarizes the app when the repository has these

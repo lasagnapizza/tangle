@@ -19,6 +19,7 @@ const LIST: Duration = Duration::from_secs(2 * 60);
 /// The list and its signature are far smaller than this.
 const TEXT_LIMIT: u64 = 64 * 1024;
 const TELL_EVERY: Duration = Duration::from_millis(100);
+
 /// How slow a download may be. There is no limit on the whole of it: a slow line
 /// gets there in the end.
 struct Pace {
@@ -29,8 +30,10 @@ struct Pace {
     least: u64,
     stretch: Duration,
 }
+
 /// 3 KB a second, over three minutes.
 const PACE: Pace = Pace { quiet: Duration::from_secs(60), least: 3 * 1024 * 180, stretch: Duration::from_secs(180) };
+
 /// Why there is no file, or why it was not put in place.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Miss {

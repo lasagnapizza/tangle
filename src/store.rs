@@ -86,6 +86,9 @@ pub struct AppState {
     /// Most pages kept live at once.
     #[serde(default = "default_live")]
     pub live_pages: usize,
+    /// Whether newer versions are downloaded and installed.
+    #[serde(default = "yes")]
+    pub updates: bool,
     /// Text size per site, in percent, when it is not 100.
     #[serde(default)]
     pub text_sizes: std::collections::BTreeMap<String, u16>,
@@ -98,6 +101,7 @@ impl Default for AppState {
             minimap: true,
             search: default_search(),
             live_pages: default_live(),
+            updates: true,
             text_sizes: Default::default(),
         }
     }
@@ -170,7 +174,8 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn write_atomic(path: &std::path::Path, text: &str) {
+/// A crash half way leaves the old file, not a cut one.
+pub fn write_atomic(path: &std::path::Path, text: &str) {
     let tmp = path.with_extension("tmp");
     if std::fs::write(&tmp, text).is_ok() {
         let _ = std::fs::rename(tmp, path);

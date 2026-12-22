@@ -511,9 +511,11 @@ pub struct Tangle {
     graveyard: HashMap<u64, Arc<egui::ColorImage>>,
     /// Scroll positions of closed pages, for the same reason.
     graveyard_scroll: HashMap<u64, (f32, f32)>,
-    /// Search engine key, live page budget and text sizes, as in state.json.
+    /// Search engine key, live page budget, whether to update and text sizes, as
+    /// in state.json.
     search: String,
     live_pages: usize,
+    updates: bool,
     text_sizes: std::collections::BTreeMap<String, u16>,
     settings_open: bool,
     /// Files are being dragged over the window.
@@ -601,6 +603,7 @@ impl Tangle {
             graveyard_scroll: HashMap::new(),
             search: state.search.clone(),
             live_pages: state.live_pages,
+            updates: state.updates,
             text_sizes: state.text_sizes.clone(),
             settings_open: false,
             files_hovering: false,
@@ -654,6 +657,7 @@ impl Tangle {
             minimap: self.show_minimap,
             search: self.search.clone(),
             live_pages: self.live_pages,
+            updates: self.updates,
             text_sizes: self.text_sizes.clone(),
         });
     }

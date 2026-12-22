@@ -99,7 +99,10 @@ Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flag
 [Code]
 // Tangle updates itself by running this installer with /update=1, and with
 // /relaunch=1 to be opened again afterwards. Of what follows, an install a person
-// runs only has SetupMutex and ForgetOldFolders.
+// runs only has SetupMutex, NoUpdate and ForgetOldFolders.
+//
+// An update and an install by hand never work at the same time: each makes its own
+// mutex first and then looks for the other's, so one of them always sees the other.
 
 const
   // There for as long as this installer may be replacing files. A Tangle that
@@ -110,15 +113,22 @@ const
   // There while any installer of Tangle runs. A Tangle that closes for it does
   // not start another one.
   SetupMutex = 'Local\TangleBrowserSetup';
+  BeingUpdated = 'Tangle Browser is being updated. Try again when that is done.';
+  SYNCHRONIZE = $100000;
+  ERROR_ACCESS_DENIED = 5;
+  ERROR_ALREADY_EXISTS = 183;
   WAIT_OBJECT_0 = 0;
   WAIT_ABANDONED = $80;
 
 var
-  AtWork: THandle;
+  // The two mutexes, as an update has them open.
+  AtWork, OfSetup: THandle;
 
 // Inno Setup's own CreateMutex can't be let go of before Setup ends.
 function CreateMutexW(Attributes: THandle; Owned: BOOL; Name: String): THandle;
   external 'CreateMutexW@kernel32.dll stdcall';
+function OpenMutexW(Access: DWORD; Inherit: BOOL; Name: String): THandle;
+  external 'OpenMutexW@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
@@ -129,6 +139,45 @@ begin
   Result := ExpandConstant('{param:update|0}') = '1';
 end;
 
+function IsThere(const Mutex: String): Boolean;
+var
+  Handle: THandle;
+begin
+  Handle := OpenMutexW(SYNCHRONIZE, False, Mutex);
+  // One of an administrator is there, and not for everybody to open.
+  Result := (Handle <> 0) or (DLLGetLastError = ERROR_ACCESS_DENIED);
+  if Handle <> 0 then
+    CloseHandle(Handle);
+end;
+
+// For an install a person runs: whether no update is at work, or not any more. It
+// must not take that mutex itself, or the Tangle it opens at its end would leave
+// it to an update.
+function NoUpdate: Boolean;
+var
+  Tries: Integer;
+begin
+  Tries := 0;
+  Result := not IsThere(UpdateMutex);
+  while not Result do
+  begin
+    if WizardSilent then
+    begin
+      // 240 waits of 250 ms make a minute.
+      if Tries = 240 then
+      begin
+        Log(BeingUpdated);
+        exit;
+      end;
+      Sleep(250);
+      Tries := Tries + 1;
+    end
+    else if MsgBox(BeingUpdated, mbError, MB_RETRYCANCEL) <> IDRETRY then
+      exit;
+    Result := not IsThere(UpdateMutex);
+  end;
+end;
+
 // The first thing Setup does. The Tangle that started it has the mutex open, and
 // ends once it finds it owned: from then on this keeps it there. That Tangle
 // owns it for an instant whenever it looks. Whoever owns it for longer is another
@@ -137,11 +186,13 @@ function InitializeSetup: Boolean;
 var
   Waited: DWORD;
 begin
-  Result := True;
-  // Windows closes it when Setup ends.
-  CreateMutexW(0, False, SetupMutex);
   if not Updating then
+  begin
+    // Windows closes it when Setup ends.
+    CreateMutexW(0, False, SetupMutex);
+    Result := NoUpdate;
     exit;
+  end;
   AtWork := CreateMutexW(0, False, UpdateMutex);
   Result := AtWork <> 0;
   if not Result then
@@ -153,6 +204,18 @@ begin
     Log('Another update is being installed.');
     CloseHandle(AtWork);
     AtWork := 0;
+    exit;
+  end;
+  // Tangle has ended by now, or is about to, so AtWork stays for DeinitializeSetup
+  // to bring it back.
+  OfSetup := CreateMutexW(0, False, SetupMutex);
+  if (OfSetup = 0) or (DLLGetLastError = ERROR_ALREADY_EXISTS) then
+  begin
+    Log('Somebody is installing Tangle Browser.');
+    if OfSetup <> 0 then
+      CloseHandle(OfSetup);
+    OfSetup := 0;
+    Result := False;
   end;
 end;
 
@@ -233,10 +296,15 @@ begin
   end;
 end;
 
+// For when every file of the new version is in its place. If the mark can't be
+// written, the folder goes at once, or the next update would go back to it. What
+// is in use stays, and gets another chance to be marked: there is more room now.
 procedure MarkDone(const Folder: String);
 begin
-  if not SaveStringToFile(Folder + '.done', '', False) then
-    Log('Not marked as done: ' + Folder);
+  if SaveStringToFile(Folder + '.done', '', False) then
+    exit;
+  if not DelTree(Folder, True, True, True) and not SaveStringToFile(Folder + '.done', '', False) then
+    Log('Neither marked as done nor deleted: ' + Folder);
 end;
 
 // Deletes what an update has left beside the program and nobody needs. False when
@@ -457,7 +525,12 @@ var
 begin
   Result := '';
   if not Updating then
+  begin
+    // Again, as the wizard can have been open for an hour.
+    if not NoUpdate then
+      Result := BeingUpdated;
     exit;
+  end;
   // 120 waits of 250 ms make 30 s.
   Tries := 0;
   while not (IsFree('tangle.exe') and IsFree('libcef.dll')) do
@@ -486,7 +559,7 @@ end;
 // updated or if somebody has tried to open it since.
 procedure DeinitializeSetup;
 var
-  Wanted: String;
+  Wanted, Folder: String;
   Open: Boolean;
   Code, Tries: Integer;
 begin
@@ -497,7 +570,9 @@ begin
   // has to find the mutex when it gets to looking, or it would open. 40 waits of
   // 250 ms make 10 s, for a virus scanner that keeps it from getting there.
   Tries := 0;
+  Folder := ExpandConstant('{param:DIR|}');
   try
+    Folder := ExpandConstant('{app}');
     while not ClearWay and (Tries < 40) do
     begin
       Sleep(250);
@@ -505,10 +580,25 @@ begin
     end;
   except
     // Setup can end before it knows the folder, and then asking for it fails.
+    // Tangle has told it.
     Log('Nothing was cleared up: ' + GetExceptionMessage);
   end;
   Wanted := ExpandConstant('{param:wanted|}');
   Open := (ExpandConstant('{param:relaunch|0}') = '1') or FileExists(Wanted);
+  // An install by hand that came later waits for this one. It copies its files as
+  // soon as AtWork is gone, and a Tangle opened now would hold them. It opens
+  // Tangle itself at its end.
+  if OfSetup <> 0 then
+  begin
+    CloseHandle(OfSetup);
+    if IsThere(SetupMutex) then
+    begin
+      Log('Somebody waits to install Tangle Browser, so it is not opened.');
+      DeleteFile(Wanted);
+      CloseHandle(AtWork);
+      exit;
+    end;
+  end;
   // Between that look and this, a launch can still have written the file. One
   // that writes it later finds the mutex gone, and opens by itself.
   CloseHandle(AtWork);
@@ -516,7 +606,7 @@ begin
     exit;
   DeleteFile(Wanted);
   try
-    Exec(ExpandConstant('{app}\tangle.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    Exec(AddBackslash(Folder) + 'tangle.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code);
   except
     Log('Tangle was not started again: ' + GetExceptionMessage);
   end;

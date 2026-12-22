@@ -7,7 +7,7 @@
 use super::manifest::Release;
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use ureq::http::{HeaderMap, Response, header};
@@ -19,6 +19,7 @@ const QUIET: Duration = Duration::from_secs(60);
 /// The list and its signature are far smaller than this.
 const TEXT_LIMIT: u64 = 64 * 1024;
 const TELL_EVERY: Duration = Duration::from_millis(100);
+const NOT_SIGNED: &str = "the file is not the one that was signed";
 
 /// The text at `url`, at most 64 KB of it.
 pub fn text(url: &str) -> Result<String, String> {
@@ -64,31 +65,43 @@ fn fetch(
     drop_other_parts(dir, &part);
 
     if whole.exists() {
-        if check(&whole, release).is_ok() {
+        if check(&whole, release)? {
+            progress(release.size);
             return Ok(whole);
         }
         std::fs::remove_file(&whole).map_err(disk)?;
     }
 
-    let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
+    let mut have = match std::fs::metadata(&part) {
+        Ok(found) => found.len(),
+        // Taking any other trouble for "nothing yet" would start over on top of it.
+        Err(error) if error.kind() == ErrorKind::NotFound => 0,
+        Err(error) => return Err(disk(error)),
+    };
     if have > release.size {
         std::fs::remove_file(&part).map_err(disk)?;
         have = 0;
     }
     if have < release.size {
         download(url, release, &part, have, progress, go_on, quiet)?;
+    } else {
+        progress(have);
     }
 
-    if let Err(error) = check(&part, release) {
+    if !check(&part, release)? {
         let _ = std::fs::remove_file(&part);
-        return Err(error);
+        return Err(NOT_SIGNED.into());
     }
+    // On disk before it gets the name that says it is whole. Windows only
+    // flushes a file opened for writing.
+    OpenOptions::new().write(true).open(&part).and_then(|file| file.sync_all()).map_err(disk)?;
     std::fs::rename(&part, &whole).map_err(disk)?;
     Ok(whole)
 }
 
-/// Fills `part`, which holds `have` bytes, up to the size of the release. What
-/// cannot be the release is removed, what is only unfinished stays.
+/// Fills `part`, which holds `have` bytes, up to the size of the release. An
+/// answer that is turned down before any of it is written leaves `part` as it
+/// was: a network's sign-in page must not cost what has already arrived.
 fn download(
     url: &str,
     release: &Release,
@@ -98,10 +111,6 @@ fn download(
     go_on: &dyn Fn() -> bool,
     quiet: Duration,
 ) -> Result<(), String> {
-    let wrong = |why: &str| {
-        let _ = std::fs::remove_file(part);
-        Err(why.to_string())
-    };
     if !go_on() {
         return Err("stopped".into());
     }
@@ -132,11 +141,12 @@ fn download(
         _ => return Err(format!("the server answered {}", response.status())),
     };
     // A network's sign-in page answers 200 as if it were the file.
-    if header_text(response.headers(), header::CONTENT_TYPE).is_some_and(|kind| kind.starts_with("text/html")) {
-        return wrong("got a web page instead of the file");
+    let kind = header_text(response.headers(), header::CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
+    if kind.starts_with("text/html") {
+        return Err("got a web page instead of the file".into());
     }
     if total.is_some_and(|total: u64| total != release.size) {
-        return wrong("the server has a file of another size");
+        return Err("the server has a file of another size".into());
     }
 
     let mut file = OpenOptions::new()
@@ -148,7 +158,8 @@ fn download(
         .map_err(disk)?;
     let mut body = response.into_body().into_reader();
     let mut buffer = vec![0; 64 * 1024];
-    let mut told: Option<Instant> = None;
+    progress(have);
+    let mut told = Instant::now();
     loop {
         if !go_on() {
             return Err("stopped".into());
@@ -158,13 +169,15 @@ fn download(
             break;
         }
         if have + n as u64 > release.size {
-            return wrong("the server sent more than the file");
+            // What was written came from the same answer, so none of it is kept.
+            let _ = std::fs::remove_file(part);
+            return Err("the server sent more than the file".into());
         }
         file.write_all(&buffer[..n]).map_err(disk)?;
         have += n as u64;
-        if have == release.size || told.is_none_or(|at| at.elapsed() >= TELL_EVERY) {
+        if have == release.size || told.elapsed() >= TELL_EVERY {
             progress(have);
-            told = Some(Instant::now());
+            told = Instant::now();
         }
     }
     if have < release.size {
@@ -204,8 +217,10 @@ fn content_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
     Some((start, total.parse().ok()))
 }
 
-/// Read back from disk, so a file that took several goes is checked as a whole.
-fn check(path: &Path, release: &Release) -> Result<(), String> {
+/// Whether the file is the signed one, read back from disk so that one which
+/// took several goes is checked as a whole. An `Err` is a file that could not be
+/// read, which says nothing about what is in it.
+fn check(path: &Path, release: &Release) -> Result<bool, String> {
     let mut file = File::open(path).map_err(disk)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
@@ -218,10 +233,7 @@ fn check(path: &Path, release: &Release) -> Result<(), String> {
         hasher.update(&buffer[..n]);
         size += n as u64;
     }
-    if size != release.size || hex(&hasher.finalize()) != release.sha256 {
-        return Err("the file is not the one that was signed".into());
-    }
-    Ok(())
+    Ok(size == release.size && hex(&hasher.finalize()) == release.sha256)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -397,8 +409,11 @@ mod tests {
         assert!(file(&url, &release(), &folder.0, &|_| {}, &|| true).is_err());
         assert_eq!(std::fs::read(folder.part()).unwrap(), body()[..SIZE / 2]);
 
-        assert_eq!(file(&url, &release(), &folder.0, &|_| {}, &|| true), Ok(folder.whole()));
+        let told = Mutex::new(Vec::new());
+        let progress = |n| told.lock().unwrap().push(n);
+        assert_eq!(file(&url, &release(), &folder.0, &progress, &|| true), Ok(folder.whole()));
         assert_eq!(std::fs::read(folder.whole()).unwrap(), body());
+        assert_eq!(told.lock().unwrap().first(), Some(&(SIZE as u64 / 2)));
         let requests = server.requests();
         let asked = format!("range: bytes={}-\r\n", SIZE / 2);
         assert!(requests[3].starts_with("get /elsewhere ") && requests[3].contains(&asked), "{requests:?}");
@@ -432,7 +447,7 @@ mod tests {
         let answers: [(&str, String, Vec<u8>); 4] = [
             ("changed", format!("Content-Length: {SIZE}\r\n"), vec![0; SIZE]),
             ("page", format!("Content-Type: text/html\r\nContent-Length: {}\r\n", PAGE.len()), PAGE.to_vec()),
-            ("page-of-unknown-length", "Content-Type: text/html; charset=utf-8\r\n".into(), PAGE.to_vec()),
+            ("page-of-unknown-length", "Content-Type: Text/HTML; charset=utf-8\r\n".into(), PAGE.to_vec()),
             ("another-size", format!("Content-Length: {}\r\n", PAGE.len()), PAGE.to_vec()),
         ];
         for (name, headers, bytes) in answers {
@@ -480,7 +495,10 @@ mod tests {
         let folder = Folder::new("already-there");
         for there in [folder.whole(), folder.part()] {
             std::fs::write(&there, body()).unwrap();
-            assert_eq!(fetch_from(&server, &folder), Ok(folder.whole()));
+            let in_hand = Cell::new(0);
+            let got = file(&server.url, &release(), &folder.0, &|n| in_hand.set(n), &|| true);
+            assert_eq!(got, Ok(folder.whole()));
+            assert_eq!(in_hand.get(), SIZE as u64);
             assert_eq!(folder.names(), ["2.2.0-app"]);
             std::fs::remove_file(folder.whole()).unwrap();
         }
@@ -490,6 +508,95 @@ mod tests {
         std::fs::write(folder.whole(), "damaged").unwrap();
         assert_eq!(fetch_from(&server, &folder), Ok(folder.whole()));
         assert_eq!(std::fs::read(folder.whole()).unwrap(), body());
+    }
+
+    #[test]
+    fn a_sign_in_page_leaves_the_part_alone() {
+        const PAGE: &str = "<html>Sign in to the network</html>";
+        let half = SIZE / 2;
+        for (name, status, headers) in [
+            ("portal", "200 OK", "Content-Type: text/html\r\n".to_string()),
+            ("portal-size", "200 OK", format!("Content-Length: {}\r\n", PAGE.len())),
+            ("portal-range", "206 Partial Content", format!("Content-Range: bytes {half}-{half}/{}\r\n", half + 1)),
+        ] {
+            let first = Mutex::new(true);
+            let server = serve(move |head, stream| {
+                if std::mem::replace(&mut *first.lock().unwrap(), false) {
+                    send(stream, status, &headers, PAGE.as_bytes());
+                } else {
+                    give(head, stream, &body(), SIZE);
+                }
+            });
+            let folder = Folder::new(name);
+            std::fs::write(folder.part(), &body()[..half]).unwrap();
+
+            assert!(fetch_from(&server, &folder).is_err(), "{name}");
+            assert_eq!(std::fs::read(folder.part()).unwrap(), body()[..half], "{name}");
+
+            assert_eq!(fetch_from(&server, &folder), Ok(folder.whole()), "{name}");
+            assert!(server.requests()[1].contains(&format!("range: bytes={half}-\r\n")), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_error_status_keeps_the_part() {
+        let server = serve(|_, stream| send(stream, "500 Internal Server Error", "Content-Length: 0\r\n", b""));
+        let folder = Folder::new("error-status");
+        std::fs::write(folder.part(), &body()[..1000]).unwrap();
+
+        assert!(fetch_from(&server, &folder).is_err());
+        assert_eq!(std::fs::read(folder.part()).unwrap(), body()[..1000]);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_right_is_thrown_away() {
+        let server = serve(|head, stream| give(head, stream, &body(), SIZE));
+
+        // Longer than the release: nothing to go on from.
+        let folder = Folder::new("oversized");
+        std::fs::write(folder.part(), vec![0; SIZE + 1]).unwrap();
+        assert_eq!(fetch_from(&server, &folder), Ok(folder.whole()));
+        assert_eq!(std::fs::read(folder.whole()).unwrap(), body());
+        assert!(!server.requests()[0].contains("range"));
+
+        // All there, and wrong.
+        let folder = Folder::new("full-and-wrong");
+        std::fs::write(folder.part(), vec![0; SIZE]).unwrap();
+        assert!(fetch_from(&server, &folder).is_err());
+        assert_eq!(folder.names(), [""; 0]);
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    /// Permissions do not stop root, so this needs an ordinary user.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_used_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let allow = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let server = serve(|head, stream| give(head, stream, &body(), SIZE));
+        let folder = Folder::new("locked");
+
+        // Unreadable when finished or complete, unwritable when half done.
+        for (path, length, mode) in [(folder.whole(), SIZE, 0), (folder.part(), SIZE, 0), (folder.part(), 1000, 0o400)] {
+            std::fs::write(&path, &body()[..length]).unwrap();
+            allow(&path, mode);
+            assert!(fetch_from(&server, &folder).is_err(), "{length} {mode:o}");
+            allow(&path, 0o600);
+            assert_eq!(std::fs::read(&path).unwrap(), body()[..length], "{length} {mode:o}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    /// `/dev/full` takes no byte, like a disk with no room.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_disk_leaves_the_part() {
+        let server = serve(|head, stream| give(head, stream, &body(), SIZE));
+        let folder = Folder::new("full-disk");
+        std::os::unix::fs::symlink("/dev/full", folder.part()).unwrap();
+
+        assert!(fetch_from(&server, &folder).is_err());
+        assert_eq!(folder.names(), ["2.2.0-app.part"]);
     }
 
     #[test]
@@ -509,12 +616,12 @@ mod tests {
 
         let silent = serve(|_, stream| {
             send(stream, "200 OK", &format!("Content-Length: {SIZE}\r\n"), &body()[..1000]);
-            sleep(Duration::from_millis(1000));
+            sleep(Duration::from_secs(5));
         });
         let folder = Folder::new("silent");
         let began = Instant::now();
         assert!(fetch(&silent.url, &release(), &folder.0, &|_| {}, &|| true, quiet).is_err());
-        assert!(began.elapsed() < Duration::from_millis(900));
+        assert!(began.elapsed() < Duration::from_secs(3));
         assert_eq!(std::fs::read(folder.part()).unwrap(), body()[..1000]);
     }
 

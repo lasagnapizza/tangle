@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn a_mac_app_run_from_the_disk_image_is_stuck() {
         for app in [
-            "/Volumes/Tangle Browser/Tangle Browser.app",
+            "/Volumes/A disk nobody has/Tangle Browser.app",
             "/private/var/folders/x/T/AppTranslocation/1234/d/Tangle Browser.app",
         ] {
             assert_eq!(stuck(&Install::Mac(app.into())), Some(Stuck::NotInApplications), "{app}");

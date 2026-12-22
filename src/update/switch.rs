@@ -10,13 +10,13 @@ use super::install::{self, Install};
 use super::manifest::Version;
 use super::record::{Launch, Record, Waiting, log_in};
 use super::updater::remove;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::{
     cell::Cell,
     fs,
+    io::Read,
     os::unix::fs::MetadataExt,
-    path::PathBuf,
     process::{Child, Command},
     time::Duration,
 };
@@ -216,9 +216,12 @@ pub fn settle(
         log(&format!("could not save the record: {error}"));
     } else {
         tidy(install);
-        // What the record on disk no longer names, nobody will come back for.
         let old = dir.join("old");
-        if record.attempt.as_ref().is_none_or(|attempt| attempt.old.as_ref() != Some(&old)) {
+        remove(&unfinished(&old));
+        // What the record on disk no longer names, nobody will come back for. It
+        // can name it through another link than the one this launch came by.
+        let kept = record.attempt.as_ref().and_then(|attempt| attempt.old.as_deref());
+        if kept.is_none_or(|kept| install::real(kept) != install::real(&old)) {
             remove(&old);
         }
         if let Some(waiting) = before.waiting
@@ -284,8 +287,7 @@ fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -
         return Err(format!("{} is not there", new.display()));
     }
     if let Some(keep) = keep_old {
-        remove(keep);
-        copy(&mut old, keep, &permissions)?;
+        keep_whole(&mut old, keep, &permissions)?;
     }
     let put = put_over(&file, ours, new, &permissions);
     // Of no use when nothing was replaced, and the disk may be full.
@@ -295,6 +297,27 @@ fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -
         remove(keep);
     }
     put
+}
+
+/// Copies the version from before to `keep`, where a put-back looks for it. It
+/// gets that name once it is whole: the record already says that it is there,
+/// and one cut short would be put back as if it were good.
+#[cfg(target_os = "linux")]
+fn keep_whole(from: &mut impl Read, keep: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+    let unfinished = unfinished(keep);
+    remove(&unfinished);
+    copy(from, &unfinished, permissions)?;
+    let kept = fs::rename(&unfinished, keep);
+    match &kept {
+        Ok(()) => sync_folder(keep),
+        Err(_) => remove(&unfinished),
+    }
+    kept.map_err(|e| format!("could not write {}: {e}", keep.display()))
+}
+
+/// What the old version is called until all of it is there.
+fn unfinished(old: &Path) -> PathBuf {
+    old.with_extension("tmp")
 }
 
 #[cfg(target_os = "linux")]
@@ -322,7 +345,7 @@ fn put_over(file: &Path, ours: Stamp, new: &Path, permissions: &fs::Permissions)
 /// Copies a file and waits until it is on the disk. One that fails leaves
 /// nothing behind, and one that is there already is somebody else's.
 #[cfg(target_os = "linux")]
-fn copy(from: &mut fs::File, to: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+fn copy(from: &mut impl Read, to: &Path, permissions: &fs::Permissions) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("could not write {}: {e}", to.display());
     let mut out = fs::File::create_new(to).map_err(failed)?;
     let copied = std::io::copy(from, &mut out)
@@ -560,6 +583,79 @@ mod tests {
         assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING));
         assert_eq!(apps.names(), ["Tangle.AppImage"]);
         assert!(new.exists());
+    }
+
+    /// Calls `seen` before every piece, which is where a kill could come, and
+    /// breaks off after `left` of them.
+    struct Pieces<'a> {
+        seen: &'a dyn Fn(),
+        left: u32,
+        breaks: bool,
+    }
+
+    impl Read for Pieces<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            (self.seen)();
+            if self.left == 0 {
+                return if self.breaks { Err(std::io::ErrorKind::StorageFull.into()) } else { Ok(0) };
+            }
+            self.left -= 1;
+            buffer[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    /// The record names `updates/old` before it is written. Whatever is there
+    /// would be put back.
+    #[test]
+    fn the_old_version_is_kept_whole_or_not_at_all() {
+        let apps = Apps::holding_old("kept-whole");
+        let permissions = fs::metadata(&apps.target).unwrap().permissions();
+        let seen = || assert!(!apps.old().exists(), "there before it was whole");
+        for breaks in [true, false] {
+            let kept = keep_whole(&mut Pieces { seen: &seen, left: 3, breaks }, &apps.old(), &permissions);
+            assert_eq!(kept.is_err(), breaks);
+            let names: &[&str] = if breaks { &[] } else { &["old"] };
+            assert_eq!(apps.folder.names(), names);
+        }
+        assert_eq!(fs::read_to_string(apps.old()).unwrap(), "xxx");
+    }
+
+    #[test]
+    fn a_copy_that_was_cut_short_goes_at_the_next_launch() {
+        let apps = Apps::holding_old("cut-short");
+        for attempt in [None, Some(apps.attempt(NEWER, 0))] {
+            Record { attempt, ..Record::default() }.save(&apps.folder.updates()).unwrap();
+            apps.folder.put("old.tmp");
+            assert!(!apps.launch(RUNNING));
+            assert!(!apps.folder.updates().join("old.tmp").exists());
+        }
+    }
+
+    /// The data folder has two names, and the launches don't use the same one.
+    #[test]
+    fn a_link_to_the_data_folder_keeps_the_way_back() {
+        let apps = Apps::holding_old("linked-data");
+        apps.waits();
+        let link = apps.folder.updates().with_file_name("link");
+        std::os::unix::fs::symlink(apps.folder.updates(), &link).unwrap();
+        let install = apps.install();
+        assert!(settle(&link, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}));
+        assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
+        assert_eq!(apps.target(), says(RUNNING));
+    }
+
+    /// Linux takes any bytes for a name.
+    #[test]
+    fn a_path_that_is_not_text_switches_too() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut apps = Apps::new("not-text");
+        apps.target.set_file_name(std::ffi::OsStr::from_bytes(b"Tangle-\xff.AppImage"));
+        write(&apps.target, &says(RUNNING));
+        apps.waits();
+        assert!(apps.launch(RUNNING), "{}", apps.folder.log());
+        assert_eq!(apps.folder.saved().attempt, Some(apps.attempt(NEWER, 0)));
+        assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
     }
 
     #[test]

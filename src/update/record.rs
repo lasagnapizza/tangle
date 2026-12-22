@@ -43,12 +43,42 @@ pub struct Attempt {
     pub version: String,
     /// The program that was switched, with links followed. Several can share one
     /// data folder, and the way back belongs to only one of them.
-    #[serde(default)]
+    #[serde(default, with = "any_path")]
     pub program: PathBuf,
     /// Where the version from before is kept, once the files have been swapped.
     pub old: Option<PathBuf>,
     /// Launches of the new version that have not yet drawn a frame.
     pub starts: u8,
+}
+
+/// A path as text, which is what nearly all are. JSON has no room for the bytes
+/// of one that isn't, and a record that can't be saved is a copy that never
+/// switches, so that one is written as a list of numbers.
+mod any_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Text(String),
+        Bytes(OsString),
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(text) => text.serialize(to),
+            None => path.as_os_str().serialize(to),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<PathBuf, D::Error> {
+        Ok(match Written::deserialize(from)? {
+            Written::Text(text) => text.into(),
+            Written::Bytes(bytes) => bytes.into(),
+        })
+    }
 }
 
 /// `record.json`, written by one side of an update and read by the other. A

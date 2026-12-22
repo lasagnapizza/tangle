@@ -39,7 +39,7 @@ pub enum Status {
     /// This copy is not updated by Tangle.
     ByHand,
     Off,
-    /// Not in this session.
+    /// Nothing is known, or something is out and will be fetched soon.
     NotYet,
     Newest,
     /// How much of it has arrived, in percent.
@@ -62,6 +62,8 @@ pub enum Note {
     Updated(Version),
     Restart(Version),
     Stuck(Version, Stuck),
+    /// Tried too often.
+    GaveUp(Version),
     Stale,
 }
 

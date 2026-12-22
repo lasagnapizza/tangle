@@ -283,6 +283,7 @@ impl Updater {
             return Err("stopped".into());
         }
         state.record.partial = true;
+        state.record.newest = release.version.clone();
         let dropped = state.record.waiting.take_if(|waiting| !stays_until(waiting, release));
         if !self.save(&state.record) {
             return Err("the record could not be saved".into());
@@ -365,6 +366,11 @@ impl Updater {
         {
             record.stuck_noted = version.to_string();
             Note::Stuck(*version, *why)
+        } else if let Status::GaveUp(version) = status
+            && record.gave_up_noted != version.to_string()
+        {
+            record.gave_up_noted = version.to_string();
+            Note::GaveUp(*version)
         } else if let Some(version) = restart_wanted(record, self.running, now)
             && !record.is_held(&self.install.program(), now)
         {
@@ -397,7 +403,7 @@ impl Updater {
             }
             state.forget();
             if state.enabled && matches!(state.status, Status::Getting(..) | Status::Ready(_) | Status::Held(_)) {
-                state.status = Status::NotYet;
+                state.status = before_a_check(&state.record, self.running, &self.install, now_secs());
             }
         }
         if !self.save(&state.record) {
@@ -473,6 +479,7 @@ fn merge(shared: &mut Record, before: &Record, after: &Record, worked: bool) {
     shared.last_try = after.last_try;
     shared.under_way = after.under_way;
     shared.last_ok = after.last_ok;
+    shared.newest = after.newest.clone();
     shared.waiting = after.waiting.clone();
     shared.partial = after.partial;
     if worked {
@@ -505,9 +512,26 @@ fn waiting_status(record: &Record, running: Version, install: &Install, now: u64
     })
 }
 
-/// What there is to say before a check in this session.
+/// What there is to say before a check in this session: what the last one found,
+/// as far as it still holds for the version that runs now.
 fn before_a_check(record: &Record, running: Version, install: &Install, now: u64) -> Status {
-    waiting_status(record, running, install, now).unwrap_or(Status::NotYet)
+    if let Some(status) = waiting_status(record, running, install, now) {
+        return status;
+    }
+    // One that was cut short has found nothing, and has not failed either.
+    if !record.under_way && record.last_try > record.last_ok {
+        return Status::Failed { last_ok: record.last_ok };
+    }
+    let Ok(newest) = record.newest.parse::<Version>() else { return Status::NotYet };
+    if newest <= running {
+        Status::Newest
+    } else if let Some(why) = install::stuck(install) {
+        Status::Stuck(newest, why)
+    } else if record.given_up(&record.newest) {
+        Status::GaveUp(newest)
+    } else {
+        Status::NotYet
+    }
 }
 
 /// The version to ask for a restart for, at most once a day.
@@ -1052,6 +1076,67 @@ mod tests {
         let shown: Vec<Note> = std::iter::from_fn(|| updater.note(later)).collect();
         let stuck = Note::Stuck(Version(2, 4, 0), Stuck::ReadOnly);
         assert_eq!(shown, [Note::Updated(RUNNING), stuck, Note::Restart(NEWER), Note::Stale]);
+    }
+
+    #[test]
+    fn a_version_that_could_not_be_installed_is_told_once() {
+        // Three switches that failed, a release that doesn't run here, and one
+        // that was put back: all of them end like this.
+        let folder = Folder::new("gave-up-note");
+        let record = Record { waiting: Some(folder.waiting("2.3.0")), last_ok: NOW, last_try: NOW, ..Record::default() };
+        Record { tries: [("2.3.0".to_string(), 3)].into(), ..record }.save(&folder.updates()).unwrap();
+        // Before the next check, and after it when nothing is waiting any more.
+        let updater = folder.updater();
+        assert_eq!(updater.note(NOW), Some(Note::GaveUp(NEWER)));
+        assert_eq!(folder.saved().gave_up_noted, "2.3.0");
+        for day in 1..60 {
+            let updater = folder.updater();
+            updater.turn(0, &Fake::good(&folder, "2.3.0"), &|| NOW + day * DAY);
+            assert_eq!((updater.status(), updater.note(NOW + day * DAY)), (Status::GaveUp(NEWER), None), "{day}");
+        }
+        // The one after it is another matter.
+        let updater = folder.updater();
+        updater.lock().record.tries.insert("2.4.0".into(), 3);
+        turn(&updater, &Fake::good(&folder, "2.4.0"));
+        assert_eq!(updater.note(NOW), Some(Note::GaveUp(Version(2, 4, 0))));
+        assert_eq!(updater.note(NOW), None);
+    }
+
+    #[test]
+    fn what_the_last_check_found_is_there_after_a_relaunch() {
+        let folder = Folder::new("relaunch");
+        let relaunched = |install: Install, running| {
+            Updater::new(folder.updates(), install, running, true, NOW + HOUR, Box::new(|| {})).status()
+        };
+        turn(&folder.updater(), &Fake::good(&folder, "2.2.0"));
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::Newest);
+
+        // A check that found nothing out. What it says goes for the next launch
+        // too, and one that was cut short says nothing.
+        folder.updater().turn(0, &Fake::unreachable(), &|| NOW + 1);
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::Failed { last_ok: NOW });
+        let updater = folder.updater();
+        turn(&updater, &Fake::good(&folder, "2.2.0"));
+        (updater.lock().record.under_way, updater.lock().record.last_try) = (true, NOW + 1);
+        updater.save(&updater.lock().record);
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::Newest);
+        // Cut short with half of a newer one there.
+        updater.turn(0, &Fake::new("2.3.0", |_| { updater.stop(); Err("stopped".into()) }), &|| NOW + 1);
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::NotYet);
+
+        let updater = folder.updater();
+        updater.lock().record.tries.insert("2.3.0".into(), 3);
+        turn(&updater, &Fake::good(&folder, "2.3.0"));
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::GaveUp(NEWER));
+        // Installed by hand since.
+        assert_eq!(relaunched(folder.install(), NEWER), Status::Newest);
+
+        let nowhere = Install::AppImage(folder.updates().join("not-there/Tangle.AppImage"));
+        let updater = Updater::new(folder.updates(), nowhere.clone(), RUNNING, true, NOW, Box::new(|| {}));
+        turn(&updater, &Fake::good(&folder, "2.4.0"));
+        assert_eq!(relaunched(nowhere, RUNNING), Status::Stuck(Version(2, 4, 0), Stuck::ReadOnly));
+        // It can be replaced by now, and the next check will see to it.
+        assert_eq!(relaunched(folder.install(), RUNNING), Status::NotYet);
     }
 
     #[test]

@@ -1255,6 +1255,7 @@ fn update_toast(note: &Note) -> (String, (&'static str, Action)) {
         Note::Restart(version) => (format!("Tangle {version} is ready"), ("Restart now", Action::RestartToUpdate)),
         // As Settings says it.
         Note::Stuck(version, why) => (update_line(&Status::Stuck(*version, *why), 0).0, ("Get it", latest_release())),
+        Note::GaveUp(version) => (format!("{version} could not be installed"), ("Get it", latest_release())),
         Note::Stale => ("Tangle hasn't been able to look for updates for a month".into(), ("Get it", latest_release())),
     }
 }
@@ -1677,6 +1678,7 @@ mod tests {
                 "2.2.0 is out. Move Tangle to Applications to get updates.",
                 ("Get it", latest()),
             ),
+            (Note::GaveUp(NEWER), "2.2.0 could not be installed", ("Get it", latest())),
             (Note::Stale, "Tangle hasn't been able to look for updates for a month", ("Get it", latest())),
         ];
         for (note, text, button) in rows {

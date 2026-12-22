@@ -109,8 +109,13 @@ pub struct Record {
     pub attempt: Option<Attempt>,
     /// Switches begun, by version.
     pub tries: BTreeMap<String, u8>,
+    /// What the last check that got an answer said is the newest version.
+    pub newest: String,
     pub last_note: u64,
+    /// The version the person was told can't be put in place of this copy.
     pub stuck_noted: String,
+    /// The version the person was told could not be installed.
+    pub gave_up_noted: String,
     pub stale_noted: bool,
     /// A download was started and has not finished.
     pub partial: bool,

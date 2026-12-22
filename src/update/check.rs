@@ -262,6 +262,7 @@ fn look(
 ) -> Result<Status, String> {
     let release = source.latest()?;
     let version: Version = release.version.parse().map_err(|()| "the version makes no sense")?;
+    record.newest = release.version.clone();
 
     // Nothing to switch to in any of these, so nothing is kept waiting either.
     let nothing_to_get = if version <= running {

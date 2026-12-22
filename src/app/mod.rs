@@ -680,13 +680,14 @@ impl Tangle {
 
         app.boards = store::list_boards();
         if app.boards.is_empty() {
-            graph::write_welcome_board(1);
+            // Not always the first: there can be boards that can't be read.
+            graph::write_welcome_board(store::new_board_id());
             app.boards = store::list_boards();
         }
         let id = if app.boards.iter().any(|b| b.id == state.board) {
             state.board
         } else {
-            app.boards.iter().map(|b| b.id).min().unwrap_or(1)
+            app.boards.iter().map(|b| b.id).min().unwrap_or_else(store::new_board_id)
         };
         app.load_board(id);
         update::start(app.ctx.clone(), app.updates);

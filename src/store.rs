@@ -271,8 +271,16 @@ pub fn save_board(id: u64, board: &SavedBoard) {
     }
 }
 
+/// An id that no file here has. It goes by the names of the files, because a
+/// board that can't be read, saved by a later version maybe, is still there.
 pub fn new_board_id() -> u64 {
-    list_boards().iter().map(|b| b.id).max().unwrap_or(0) + 1
+    new_board_id_in(&data_dir())
+}
+
+fn new_board_id_in(data: &std::path::Path) -> u64 {
+    let names = ["boards", "thumbs"].into_iter().filter_map(|sub| std::fs::read_dir(data.join(sub)).ok());
+    let ids = names.flatten().flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u64>().ok());
+    ids.max().unwrap_or(0) + 1
 }
 
 pub fn delete_board(id: u64) {
@@ -409,6 +417,30 @@ mod tests {
         b.open_here = true;
         let text = serde_json::to_string(&b).unwrap();
         assert!(serde_json::from_str::<SavedBoard>(&text).unwrap().open_here);
+    }
+
+    /// After going back to an older Tangle, a board of the newer one may be there
+    /// and not be readable. Its file is all there is of it.
+    #[test]
+    fn a_new_board_takes_nobody_elses_place() {
+        let data = std::env::temp_dir().join(format!("tangle-board-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert_eq!(new_board_id_in(&data), 1);
+        for sub in ["boards", "thumbs"] {
+            std::fs::create_dir_all(data.join(sub)).unwrap();
+        }
+        assert_eq!(new_board_id_in(&data), 1);
+        // The only board, so this is also where the welcome board would go.
+        std::fs::write(data.join("boards/1.json"), r#"{"from":"a later version"}"#).unwrap();
+        assert_eq!(new_board_id_in(&data), 2);
+        std::fs::write(data.join("boards/2.json"), serde_json::to_string(&board("")).unwrap()).unwrap();
+        std::fs::write(data.join("boards/7.json"), "").unwrap();
+        std::fs::write(data.join("boards/notes.json"), "").unwrap();
+        assert_eq!(new_board_id_in(&data), 8);
+        // Pictures without a board are still somebody's.
+        std::fs::create_dir(data.join("thumbs/9")).unwrap();
+        assert_eq!(new_board_id_in(&data), 10);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

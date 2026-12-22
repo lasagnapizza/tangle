@@ -172,7 +172,7 @@ fn main() -> ExitCode {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     cef::shutdown();
-    // On a Mac, Cmd+Q ends the program inside on_exit, so it can't be here.
+    // On a Mac, Cmd+Q never comes back here, so on_exit has done it already.
     if cfg!(not(target_os = "macos")) {
         update::on_quit();
     }

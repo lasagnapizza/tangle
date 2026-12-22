@@ -9,10 +9,12 @@ use super::record::{Record, Waiting};
 use super::updater::Updater;
 use super::{Status, fetch};
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::{
     io::{BufRead, BufReader, Read},
+    os::unix::process::CommandExt,
     path::Path,
+    process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicU32, Ordering},
     sync::mpsc::Receiver,
     time::{Duration, Instant},
@@ -62,22 +64,30 @@ impl Source for Releases<'_> {
         fetch::file(&url, release, &self.updater.dir, &progress, &go_on)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn prepare(&self, release: &Release, file: PathBuf) -> Result<PathBuf, String> {
         let go_on = || self.updater.listens_to(self.generation);
-        let tried = make_runnable(&file).and_then(|()| try_out(&file, &release.version, TRIAL, &go_on));
-        if let Err(why) = tried {
+        let ready = match &self.updater.install {
+            #[cfg(target_os = "macos")]
+            Install::Mac(app) => {
+                let tools = super::bundle::Tools { go_on: &go_on, ..super::bundle::Tools::OF_THE_SYSTEM };
+                super::bundle::prepare(&file, &self.updater.dir, app, &release.version, &tools)
+            }
+            _ => make_runnable(&file)
+                .and_then(|()| try_out(&file, &release.version, TRIAL, &go_on))
+                .map(|()| file.clone()),
+        };
+        if ready.is_err() {
             // Back to a finished download that nothing has looked at. The next
             // try then needs no server, and it goes when the others like it go.
             let mut part = file.clone().into_os_string();
             part.push(".part");
             let _ = std::fs::rename(&file, part);
-            return Err(why);
         }
-        Ok(file)
+        ready
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     fn prepare(&self, _release: &Release, file: PathBuf) -> Result<PathBuf, String> {
         Ok(file)
     }
@@ -85,10 +95,10 @@ impl Source for Releases<'_> {
 
 /// How long a new version may take to say its version. It has to load all of
 /// Chromium's library for it, on a machine that may be busy.
-#[cfg(target_os = "linux")]
-const TRIAL: Duration = Duration::from_secs(60);
+#[cfg(unix)]
+pub(super) const TRIAL: Duration = Duration::from_secs(60);
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn make_runnable(file: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
@@ -97,8 +107,8 @@ fn make_runnable(file: &Path) -> Result<(), String> {
 
 /// Starts the new version once, only to say its version. A system too old for
 /// it shows here, while the working copy is still in place.
-#[cfg(target_os = "linux")]
-fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+#[cfg(unix)]
+pub(super) fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
     match version_of(file, limit, go_on)? {
         said if said.to_string() == version => Ok(()),
         other => Err(format!("it says it is {other} and not {version}")),
@@ -108,13 +118,11 @@ fn try_out(file: &Path, version: &str, limit: Duration, go_on: &dyn Fn() -> bool
 /// Asks a Tangle on disk for its version by starting it.
 ///
 /// It can be one from before `--version`, which would open as usual. Without a
-/// screen it can't, and it is given a folder other than the real one to fill.
-#[cfg(target_os = "linux")]
+/// screen it can't, and it is given a folder other than the real one to fill. A
+/// Mac has no way to take the screen away: there it opens until time is up.
+#[cfg(unix)]
 pub(super) fn version_of(file: &Path, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<Version, String> {
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
-
-    let mut command = super::switch::appimage(file);
+    let mut command = super::switch::from_outside(file);
     // Or AppImageLauncher would ask what to do with a new AppImage.
     command.arg("--version").env("APPIMAGELAUNCHER_DISABLE", "1");
     for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_RUNTIME_DIR"] {
@@ -124,20 +132,73 @@ pub(super) fn version_of(file: &Path, limit: Duration, go_on: &dyn Fn() -> bool)
     let count = ASKED.fetch_add(1, Ordering::Relaxed);
     let home = std::env::temp_dir().join(format!("tangle-asked-{}-{count}", std::process::id()));
     command.env("TANGLE_HOME", &home);
+    let ended = run(&mut command, limit, go_on);
+    super::updater::remove(&home);
+    let output = ended?;
+
+    let mut words = Vec::new();
+    for line in output.said() {
+        if output.status.success()
+            && let Some(version) = a_version(&line)
+        {
+            return Ok(version);
+        }
+        words.push(line);
+    }
+    words.extend(output.complained());
+    Err(format!("--version ended with {} and no version: {}", output.status, on_one_line(&words)))
+}
+
+/// What a program that has ended left behind.
+#[cfg(unix)]
+pub(super) struct Output {
+    pub status: ExitStatus,
+    said: Receiver<String>,
+    complained: Receiver<String>,
+    until: Instant,
+}
+
+#[cfg(unix)]
+impl Output {
+    /// The lines it wrote. All of it is written by now, but the end may not
+    /// come: an AppImage's mount can hold on to the other side. So line by line,
+    /// and not for ever.
+    pub fn said(&self) -> impl Iterator<Item = String> {
+        self.lines(&self.said)
+    }
+
+    /// The same for what it wrote about errors.
+    pub fn complained(&self) -> impl Iterator<Item = String> {
+        self.lines(&self.complained)
+    }
+
+    fn lines(&self, output: &Receiver<String>) -> impl Iterator<Item = String> {
+        std::iter::from_fn(|| output.recv_timeout(self.until.saturating_duration_since(Instant::now())).ok())
+    }
+}
+
+/// For a log that has one line for each step.
+#[cfg(unix)]
+pub(super) fn on_one_line(lines: &[String]) -> String {
+    lines.iter().flat_map(|line| line.split_whitespace()).collect::<Vec<_>>().join(" ")
+}
+
+/// Runs a program to its end. One that takes too long, or that nobody waits for
+/// any more, is stopped together with what it started.
+#[cfg(unix)]
+pub(super) fn run(command: &mut Command, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<Output, String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // A group of its own, to be stopped together with what it starts.
+    // A group of its own, to be stopped as one.
     let mut child = super::switch::spawn(command.process_group(0)).map_err(|e| format!("it does not start: {e}"))?;
-    let said = child.stdout.take().map(read_aside);
-    let complained = child.stderr.take().map(read_aside);
+    let said = read_aside(child.stdout.take());
+    let complained = read_aside(child.stderr.take());
 
     let started = Instant::now();
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) if !go_on() => break Err("stopped".to_string()),
-            Ok(None) if started.elapsed() >= limit => {
-                break Err(format!("no answer to --version in {} s", limit.as_secs()));
-            }
+            Ok(None) if started.elapsed() >= limit => break Err(format!("no answer in {} s", limit.as_secs())),
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => break Err(format!("it can't be waited for: {e}")),
         }
@@ -146,38 +207,21 @@ pub(super) fn version_of(file: &Path, limit: Duration, go_on: &dyn Fn() -> bool)
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
         let _ = child.wait();
     }
-    super::updater::remove(&home);
-    let status = ended?;
-
-    // All of it is written by now, but the end may not come: an AppImage's mount
-    // can hold on to the other side. So line by line, and not for ever.
-    let until = Instant::now() + Duration::from_secs(5);
-    let next = |output: &Receiver<String>| output.recv_timeout(until.saturating_duration_since(Instant::now())).ok();
-    let mut words = Vec::new();
-    while let Some(line) = said.as_ref().and_then(next) {
-        if status.success()
-            && let Some(version) = a_version(&line)
-        {
-            return Ok(version);
-        }
-        words.push(line);
-    }
-    words.extend(std::iter::from_fn(|| complained.as_ref().and_then(next)));
-    let words = words.iter().flat_map(|line| line.split_whitespace()).collect::<Vec<_>>().join(" ");
-    Err(format!("--version ended with {status} and no version: {words}"))
+    Ok(Output { status: ended?, said, complained, until: Instant::now() + Duration::from_secs(5) })
 }
 
 /// The version a line consists of, written as Tangle writes it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn a_version(line: &str) -> Option<Version> {
     line.trim().parse().ok().filter(|version: &Version| version.to_string() == line.trim())
 }
 
 /// Reads what a program writes, so that it never waits for room to write more,
 /// and passes on each line as it comes.
-#[cfg(target_os = "linux")]
-fn read_aside(output: impl Read + Send + 'static) -> Receiver<String> {
+#[cfg(unix)]
+fn read_aside(output: Option<impl Read + Send + 'static>) -> Receiver<String> {
     let (sender, receiver) = std::sync::mpsc::channel();
+    let Some(output) = output else { return receiver };
     std::thread::spawn(move || {
         let mut output = BufReader::new(output.take(16 * 1024));
         let mut line = Vec::new();
@@ -485,7 +529,7 @@ pub(super) mod tests {
         assert_eq!(source.fetched.get(), 3);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn try_script(name: &str, body: &str, limit: Duration, go_on: &dyn Fn() -> bool) -> Result<(), String> {
         let folder = Folder::new(name);
         let file = folder.put("app");
@@ -494,7 +538,7 @@ pub(super) mod tests {
         try_out(&file, "2.3.0", limit, go_on)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn a_trial_run_has_to_say_its_version() {
         let limit = Duration::from_secs(20);
@@ -517,7 +561,7 @@ pub(super) mod tests {
     }
 
     /// An AppImage's mount can outlive the program and hold on to its output.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn a_trial_run_is_over_when_the_version_is_said() {
         let started = Instant::now();
@@ -597,7 +641,7 @@ pub(super) mod tests {
         assert_eq!(updater.status(), Status::Ready(NEWER));
         let file = folder.saved().waiting.unwrap().file;
         assert_eq!(std::fs::read(&file).unwrap(), BODY);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o755);

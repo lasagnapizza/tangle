@@ -10,12 +10,15 @@ use super::install::{self, Install};
 use super::manifest::Version;
 use super::record::{Launch, Record, Waiting, log_in};
 use super::updater::remove;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+use super::bundle::{self, Marks, RealDisk, Tools};
 #[cfg(target_os = "linux")]
+use std::io::Read;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::{
     cell::Cell,
     fs,
-    io::Read,
     os::unix::fs::MetadataExt,
     process::{Child, Command},
     time::Duration,
@@ -40,6 +43,11 @@ pub struct Installed<'a> {
     /// The file that said it is the running version.
     #[cfg(target_os = "linux")]
     ours: Cell<Option<Stamp>>,
+    /// The same for a Mac app.
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    our_bundle: Cell<Option<Marks>>,
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    pub tools: Tools<'a>,
 }
 
 impl Installed<'_> {
@@ -49,6 +57,10 @@ impl Installed<'_> {
             running,
             #[cfg(target_os = "linux")]
             ours: Cell::new(None),
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            our_bundle: Cell::new(None),
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            tools: Tools::OF_THE_SYSTEM,
         }
     }
 }
@@ -66,6 +78,16 @@ impl Program for Installed<'_> {
                 }
                 Ok(version)
             }
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            Install::Mac(app) => {
+                self.our_bundle.set(None);
+                let before = bundle::marks(app);
+                let version = super::check::version_of(&bundle::program(app, &self.tools)?, ANSWER, &|| true)?;
+                if version == self.running && bundle::marks(app) == before {
+                    self.our_bundle.set(before);
+                }
+                Ok(version)
+            }
             _ => Ok(self.running),
         }
     }
@@ -74,8 +96,12 @@ impl Program for Installed<'_> {
         match self.install {
             #[cfg(target_os = "linux")]
             Install::AppImage(file) => {
-                let ours = self.ours.get().ok_or("the installed one is not known to be the running version")?;
-                replace_file(file, ours, new, keep_old)
+                replace_file(file, self.ours.get().ok_or(UNKNOWN)?, new, keep_old)
+            }
+            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+            Install::Mac(app) => {
+                let ours = self.our_bundle.get().ok_or(UNKNOWN)?;
+                bundle::replace(app, ours, new, keep_old, &RealDisk, &self.tools)
             }
             _ => {
                 let _ = (new, keep_old);
@@ -85,19 +111,22 @@ impl Program for Installed<'_> {
     }
 }
 
+#[cfg(unix)]
+const UNKNOWN: &str = "the installed one is not known to be the running version";
+
 /// How long the installed program may take to say its version. Nobody sees a
 /// window until it has.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const ANSWER: Duration = Duration::from_secs(20);
 
 /// Tells one file from another that took its name, or that was written over it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[derive(Clone, Copy, PartialEq)]
-struct Stamp([i64; 5]);
+pub struct Stamp([i64; 5]);
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl Stamp {
-    fn of(file: std::io::Result<fs::Metadata>) -> Option<Stamp> {
+    pub fn of(file: std::io::Result<fs::Metadata>) -> Option<Stamp> {
         let file = file.ok()?;
         Some(Stamp([file.dev() as i64, file.ino() as i64, file.size() as i64, file.mtime(), file.mtime_nsec()]))
     }
@@ -106,23 +135,23 @@ impl Stamp {
 /// Beside the program, because only a rename within one folder is never seen
 /// half done. The number of the process follows: Tangles with other data
 /// folders can be at it at the same time.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const BESIDE: &str = ".tangle-update-";
 
-#[cfg(target_os = "linux")]
-fn beside(file: &Path) -> PathBuf {
+#[cfg(unix)]
+pub fn beside(file: &Path) -> PathBuf {
     file.with_file_name(format!("{BESIDE}{}", std::process::id()))
 }
 
-/// The process a file beside the program belongs to.
-#[cfg(target_os = "linux")]
+/// The process a file or bundle beside the program belongs to.
+#[cfg(unix)]
 fn whose(file: &Path) -> Option<i32> {
     file.file_name()?.to_str()?.strip_prefix(BESIDE)?.parse().ok().filter(|&pid| pid > 0)
 }
 
 /// Whether a process has ended. One that may not be asked is somebody else's
 /// and still there.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn has_ended(pid: i32) -> bool {
     let asked = unsafe { libc::kill(pid, 0) };
     asked != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
@@ -133,23 +162,27 @@ fn has_ended(pid: i32) -> bool {
 pub fn open_again(install: &Install) -> Result<(), String> {
     match install {
         #[cfg(target_os = "linux")]
-        Install::AppImage(file) => start_alone(file),
+        Install::AppImage(file) => start_alone(from_outside(file)),
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        Install::Mac(app) => start_alone(bundle::opener(&install::real(app))),
         _ => Err("not on this system yet".into()),
     }
 }
 
-/// Deletes what a switch that was cut short left beside the program. Called
-/// before this process has made one: a file with its number is a leftover too.
+/// Deletes what a switch left beside the program: a copy that was cut short, or
+/// the Mac app from before, which its process still ran from. Called before this
+/// process has made one: something with its number is a leftover too. One that
+/// belongs to somebody else and can't be deleted stays.
 pub fn tidy(install: &Install) {
-    #[cfg(target_os = "linux")]
-    if let Install::AppImage(file) = install
+    #[cfg(unix)]
+    if let Install::AppImage(file) | Install::Mac(file) = install
         && let Some(folder) = install::real(file).parent()
     {
         let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
         let of_the_dead = |pid| pid as u32 == std::process::id() || has_ended(pid);
         entries.filter(|path| whose(path).is_some_and(of_the_dead)).for_each(|path| remove(&path));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     let _ = install;
 }
 
@@ -287,7 +320,7 @@ fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -
         return Err(format!("{} is not there", new.display()));
     }
     if let Some(keep) = keep_old {
-        keep_whole(&mut old, keep, &permissions)?;
+        keep_whole(keep, |to| copy(&mut old, to, &permissions))?;
     }
     let put = put_over(&file, ours, new, &permissions);
     // Of no use when nothing was replaced, and the disk may be full.
@@ -302,11 +335,13 @@ fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -
 /// Copies the version from before to `keep`, where a put-back looks for it. It
 /// gets that name once it is whole: the record already says that it is there,
 /// and one cut short would be put back as if it were good.
-#[cfg(target_os = "linux")]
-fn keep_whole(from: &mut impl Read, keep: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+#[cfg(unix)]
+pub fn keep_whole(keep: &Path, copy: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let unfinished = unfinished(keep);
     remove(&unfinished);
-    copy(from, &unfinished, permissions)?;
+    copy(&unfinished)?;
+    // From an earlier switch, if at all. A bundle can't be renamed over another.
+    remove(keep);
     let kept = fs::rename(&unfinished, keep);
     match &kept {
         Ok(()) => sync_folder(keep),
@@ -320,8 +355,8 @@ fn unfinished(old: &Path) -> PathBuf {
     old.with_extension("tmp")
 }
 
-#[cfg(target_os = "linux")]
-const CHANGED: &str = "the installed one was replaced meanwhile";
+#[cfg(unix)]
+pub const CHANGED: &str = "the installed one was replaced meanwhile";
 
 /// Puts a copy of `new` at `file` in one step, or leaves `file` as it is.
 #[cfg(target_os = "linux")]
@@ -360,18 +395,18 @@ fn copy(from: &mut impl Read, to: &Path, permissions: &fs::Permissions) -> Resul
 
 /// Has the name of a file on the disk too. A folder that can't be synced is no
 /// reason to undo what is done.
-#[cfg(target_os = "linux")]
-fn sync_folder(of: &Path) {
+#[cfg(unix)]
+pub fn sync_folder(of: &Path) {
     if let Some(folder) = of.parent() {
         let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
     }
 }
 
-/// Runs an AppImage as if from the desktop: without what the one running now
+/// Runs a Tangle as if from the desktop: without what an AppImage running now
 /// was told about itself. AppImageLauncher's two would make another file start
-/// this one.
-#[cfg(target_os = "linux")]
-pub fn appimage(file: &Path) -> Command {
+/// this one. A Mac has none of these.
+#[cfg(unix)]
+pub fn from_outside(file: &Path) -> Command {
     let mut command = Command::new(file);
     for name in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "TARGET_APPIMAGE", "REDIRECT_APPIMAGE"] {
         command.env_remove(name);
@@ -388,7 +423,7 @@ pub fn appimage(file: &Path) -> Command {
 /// Starts a program that was written a moment ago. Another thread starting one
 /// at that moment holds on to the file for an instant, and until it lets go the
 /// system refuses to run it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let mut left = 40;
     loop {
@@ -402,37 +437,37 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn start_alone(file: &Path) -> Result<(), String> {
+#[cfg(unix)]
+fn start_alone(mut command: Command) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
 
-    let mut command = appimage(file);
     // Safe: only system calls between the fork and the start of the program.
     unsafe {
         command.pre_exec(|| {
             // A session of its own, so that closing the terminal this one was
-            // started from does not close it.
+            // started from does not close it. Of an app, macOS also ends what is
+            // left in its group when it is gone.
             libc::setsid();
             close_the_rest();
             Ok(())
         });
     }
     // Never waited for: this process ends first.
-    spawn(&mut command).map(drop).map_err(|e| format!("could not start {}: {e}", file.display()))
+    spawn(&mut command).map(drop).map_err(|e| format!("could not start {}: {e}", command.get_program().display()))
 }
 
 /// Has everything but the three standard ones closed when the program starts.
 /// An AppImage stays mounted for as long as anyone holds the pipe it was given,
 /// so the old version would stay for as long as the new one runs. Closing them
 /// at once would also cut off how `spawn` hears that the start failed.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn close_the_rest() {
     // Straight to the kernel, since older C libraries have no function for it.
-    let done = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) };
-    if done == 0 {
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) } == 0 {
         return;
     }
-    // Before Linux 5.11: one after the other.
+    // On a Mac, and before Linux 5.11: one after the other.
     let most = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(1024, 1 << 20) as i32;
     for fd in 3..most {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -613,7 +648,8 @@ mod tests {
         let permissions = fs::metadata(&apps.target).unwrap().permissions();
         let seen = || assert!(!apps.old().exists(), "there before it was whole");
         for breaks in [true, false] {
-            let kept = keep_whole(&mut Pieces { seen: &seen, left: 3, breaks }, &apps.old(), &permissions);
+            let mut pieces = Pieces { seen: &seen, left: 3, breaks };
+            let kept = keep_whole(&apps.old(), |to| copy(&mut pieces, to, &permissions));
             assert_eq!(kept.is_err(), breaks);
             let names: &[&str] = if breaks { &[] } else { &["old"] };
             assert_eq!(apps.folder.names(), names);

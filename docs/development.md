@@ -42,7 +42,8 @@ build knows, and a copy that is updated by hand still doesn't look. With
 update is ready. On its own that one does nothing.
 
 `packaging/update-test.sh <old> <new>` lets one packaged build update itself to
-another on a screen of its own. Its first lines say how to build the two.
+another, on a screen of its own on Linux and on the one you use on a Mac. Its
+first lines say how to build the two.
 
 The Mac and Windows code can be type-checked from Linux:
 

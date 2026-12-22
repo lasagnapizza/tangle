@@ -1,0 +1,957 @@
+//! The Mac app: getting a new one out of its disk image, exchanging it with the
+//! one that runs, and opening it.
+//!
+//! A bundle is a folder that is only good as a whole, so nothing is ever changed
+//! inside one: whole bundles are copied, checked and exchanged. What is asked of
+//! macOS goes through Apple's own programs, by their full path and never through
+//! a shell. Linux runs the tests of this with scripts in their place.
+
+use super::check::{Output, TRIAL, on_one_line, run, try_out};
+use super::switch::{self, Stamp};
+use super::updater::remove;
+use serde::Deserialize;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// How Apple's programs are run.
+#[derive(Clone, Copy)]
+pub struct Tools<'a> {
+    /// The folder they are in.
+    pub bin: &'a str,
+    /// Asked all the time. With `false` the one that runs is stopped.
+    pub go_on: &'a dyn Fn() -> bool,
+}
+
+/// How long one of them may take. Copying and checking go through all of
+/// Chromium, on a disk that may be slow.
+const LIMIT: Duration = Duration::from_secs(5 * 60);
+
+impl Tools<'static> {
+    pub const OF_THE_SYSTEM: Tools<'static> = Tools { bin: "/usr/bin", go_on: &|| true };
+}
+
+impl Tools<'_> {
+    /// Runs one to its end. Failing is an error, with what it said about it.
+    fn run(&self, name: &str, args: &[&OsStr]) -> Result<Output, String> {
+        let output = run(Command::new(Path::new(self.bin).join(name)).args(args), LIMIT, self.go_on)
+            .map_err(|why| format!("{name}: {why}"))?;
+        if output.status.success() {
+            return Ok(output);
+        }
+        let words: Vec<String> = output.complained().chain(output.said()).collect();
+        Err(format!("{name} ended with {}: {}", output.status, on_one_line(&words)))
+    }
+}
+
+// ---- getting one out of its disk image ------------------------------------
+
+/// Unpacks the app in a downloaded disk image, sees that it is a newer one of
+/// the app that runs, and starts it once. What comes back is in `dir`, whole.
+/// Only then is the image deleted.
+pub fn prepare(dmg: &Path, dir: &Path, running: &Path, version: &str, tools: &Tools) -> Result<PathBuf, String> {
+    let mut ready = dmg.as_os_str().to_owned();
+    ready.push(".app");
+    let ready = PathBuf::from(ready);
+    // It ends like an unfinished download, and goes with those.
+    let work = dir.join("unpacked.part");
+    remove(&work);
+    remove(&ready);
+    fs::create_dir(&work).map_err(|e| format!("could not write {}: {e}", work.display()))?;
+
+    let app = work.join("Tangle.app");
+    let done = unpack(dmg, &dir.join("mount"), &app, tools)
+        .and_then(|()| check(&app, running, tools))
+        .and_then(|()| try_out(&program(&app, tools)?, version, TRIAL, tools.go_on))
+        .and_then(|()| sync_all_of(&app).map_err(|e| format!("could not write {}: {e}", app.display())))
+        .and_then(|()| fs::rename(&app, &ready).map_err(|e| format!("could not write {}: {e}", ready.display())));
+    remove(&work);
+    done?;
+    switch::sync_folder(&ready);
+    remove(dmg);
+    Ok(ready)
+}
+
+/// Copies the app in the image `dmg` to `to`. The image is not left mounted,
+/// whatever happens.
+fn unpack(dmg: &Path, mount: &Path, to: &Path, tools: &Tools) -> Result<(), String> {
+    // By a Tangle that was killed at this.
+    detach(mount, tools);
+    fs::create_dir(mount).map_err(|e| format!("no place for the disk image at {}: {e}", mount.display()))?;
+    let options = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"].map(OsStr::new);
+    let attach: Vec<&OsStr> = options.into_iter().chain([mount.as_os_str(), dmg.as_os_str()]).collect();
+    let copied = tools
+        .run("hdiutil", &attach)
+        .and_then(|_| the_app(mount))
+        .and_then(|app| tools.run("ditto", &[app.as_os_str(), to.as_os_str()]));
+    detach(mount, tools);
+    copied.map(drop)
+}
+
+/// Lets go of the disk image at `mount`, if there is one, and deletes the folder.
+/// Also when Tangle is closing, since nobody else would.
+fn detach(mount: &Path, tools: &Tools) {
+    // This deletes nothing but an empty folder, so never what is in an image.
+    let done = || fs::remove_dir(mount).is_ok() || fs::symlink_metadata(mount).is_err();
+    let tools = Tools { go_on: &|| true, ..*tools };
+    for force in [&[][..], &[], &["-force"]] {
+        if done() {
+            return;
+        }
+        let mut args = vec![OsStr::new("detach"), mount.as_os_str()];
+        args.extend(force.iter().map(OsStr::new));
+        // Something can be looking through a new volume for a moment.
+        if tools.run("hdiutil", &args).is_err() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    done();
+}
+
+/// The one app at the top of a disk image. Beside it is a link to Applications,
+/// and a link in the place of the app could lead anywhere.
+fn the_app(mount: &Path) -> Result<PathBuf, String> {
+    let unread = |e: io::Error| format!("the disk image can't be read: {e}");
+    let mut apps = Vec::new();
+    for entry in fs::read_dir(mount).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) {
+            // Of the entry itself, so a link is not a folder.
+            apps.push((path, entry.file_type().map_err(unread)?.is_dir()));
+        }
+    }
+    match apps.as_slice() {
+        [(app, true)] => Ok(app.clone()),
+        [_] => Err("the app in the disk image is not a folder".into()),
+        _ => Err(format!("the disk image has {} apps in it and not one", apps.len())),
+    }
+}
+
+/// Whether `new` is whole, from the same people as `running`, and the same app.
+fn check(new: &Path, running: &Path, tools: &Tools) -> Result<(), String> {
+    let verify = ["--verify", "--deep", "--strict"].map(OsStr::new);
+    let verify: Vec<&OsStr> = verify.into_iter().chain([new.as_os_str()]).collect();
+    tools.run("codesign", &verify)?;
+
+    let (theirs, ours) = (team(new, tools)?, team(running, tools)?);
+    if theirs != ours {
+        let name = |team: Option<String>| team.unwrap_or_else(|| "nobody".into());
+        return Err(format!("it is signed by {} and this copy by {}", name(theirs), name(ours)));
+    }
+    let (theirs, ours) = (info(new, tools)?.identifier, info(running, tools)?.identifier);
+    if theirs != ours {
+        return Err(format!("it is {theirs} and this copy is {ours}"));
+    }
+    Ok(())
+}
+
+/// The team that signed an app, or nothing for one that was signed on the spot,
+/// as a build for testing is.
+fn team(app: &Path, tools: &Tools) -> Result<Option<String>, String> {
+    let output = tools.run("codesign", &[OsStr::new("-dv"), app.as_os_str()])?;
+    // It describes the app where others complain.
+    let lines: Vec<String> = output.complained().collect();
+    team_in(&lines).ok_or_else(|| format!("codesign names no team: {}", on_one_line(&lines)))
+}
+
+/// The team in what `codesign -dv` says. More than one such line would mean that
+/// a name in the app is made to look like one.
+fn team_in(lines: &[String]) -> Option<Option<String>> {
+    let mut teams = lines.iter().filter_map(|line| line.trim_end().strip_prefix("TeamIdentifier="));
+    let team = teams.next().filter(|team| !team.is_empty())?;
+    teams.next().is_none().then(|| (team != "not set").then(|| team.to_string()))
+}
+
+/// What is needed of an `Info.plist`.
+#[derive(Deserialize)]
+struct Info {
+    #[serde(rename = "CFBundleIdentifier")]
+    identifier: String,
+    #[serde(rename = "CFBundleExecutable")]
+    executable: String,
+}
+
+fn info(app: &Path, tools: &Tools) -> Result<Info, String> {
+    let file = app.join("Contents/Info.plist");
+    let convert = ["-convert", "json", "-o", "-"].map(OsStr::new);
+    let convert: Vec<&OsStr> = convert.into_iter().chain([file.as_os_str()]).collect();
+    let text: String = tools.run("plutil", &convert)?.said().collect();
+    serde_json::from_str(&text).map_err(|e| format!("{} makes no sense: {e}", file.display()))
+}
+
+/// The program in a bundle that is started when the app is opened.
+pub fn program(app: &Path, tools: &Tools) -> Result<PathBuf, String> {
+    let name = info(app, tools)?.executable;
+    // Joined to a folder, so it must not be able to lead out of it.
+    let mut parts = Path::new(&name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(only)), None) if only == name.as_str() => Ok(app.join("Contents/MacOS").join(name)),
+        _ => Err(format!("{name:?} is no name for a program")),
+    }
+}
+
+// ---- exchanging two --------------------------------------------------------
+
+/// Tells a bundle from another in its place, and from one that was written over:
+/// the folder, and two files in it that no two versions have in common.
+pub type Marks = [Option<Stamp>; 3];
+
+/// Nothing when there is no bundle.
+pub fn marks(app: &Path) -> Option<Marks> {
+    let marks = ["", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"];
+    let marks = marks.map(|file| Stamp::of(fs::metadata(app.join(file))));
+    marks[0].is_some().then_some(marks)
+}
+
+/// How bundles change places, so that a test can have a disk that is bad at it.
+pub trait Disk {
+    /// Exchanges two in one step.
+    fn exchange(&self, one: &Path, other: &Path) -> io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+}
+
+pub struct RealDisk;
+
+impl Disk for RealDisk {
+    fn exchange(&self, one: &Path, other: &Path) -> io::Result<()> {
+        let (one, other) = (c_path(one)?, c_path(other)?);
+        #[cfg(target_os = "macos")]
+        let done = unsafe { libc::renamex_np(one.as_ptr(), other.as_ptr(), libc::RENAME_SWAP) };
+        // The same thing under another name, for the tests.
+        #[cfg(target_os = "linux")]
+        let done = unsafe {
+            libc::renameat2(libc::AT_FDCWD, one.as_ptr(), libc::AT_FDCWD, other.as_ptr(), libc::RENAME_EXCHANGE)
+        };
+        if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(path.as_os_str().as_bytes())?)
+}
+
+/// Puts a copy of the bundle `new` at `app`, after copying what is there to
+/// `keep_old`. When this fails, `app` is as it was.
+///
+/// The bundle that was at `app` stays beside it under a hidden name: Chromium
+/// still runs from it. `switch::tidy` deletes it once this process has ended.
+pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
+    let app = app.canonicalize().map_err(|e| format!("{} can't be found: {e}", app.display()))?;
+    if marks(&app) != Some(ours) {
+        return Err(switch::CHANGED.into());
+    }
+    if !new.is_dir() {
+        return Err(format!("{} is not there", new.display()));
+    }
+    if let Some(keep) = keep_old {
+        switch::keep_whole(keep, |to| copy(&app, to, tools))?;
+    }
+    let put = put_over(&app, ours, new, disk, tools);
+    // Of no use when nothing was replaced, and the disk may be full.
+    if put.is_err()
+        && app.exists()
+        && let Some(keep) = keep_old
+    {
+        remove(keep);
+    }
+    put
+}
+
+fn put_over(app: &Path, ours: Marks, new: &Path, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
+    let beside = switch::beside(app);
+    copy(new, &beside, tools)?;
+    // As if it was made just now, or macOS may go on showing the icon and the
+    // version it remembers for this path.
+    let _ = fs::File::open(&beside).and_then(|folder| folder.set_modified(std::time::SystemTime::now()));
+    let put = if marks(app) == Some(ours) { exchange(app, &beside, disk) } else { Err(switch::CHANGED.into()) };
+    match &put {
+        Ok(()) => switch::sync_folder(app),
+        // With nothing at `app`, this may be the only whole one there is.
+        Err(_) if app.exists() => remove(&beside),
+        Err(_) => {}
+    }
+    put
+}
+
+/// Has two bundles in one folder change places. There is an app at `app` at
+/// every moment, but on a disk that can't exchange: there it takes two steps,
+/// and the first is undone when the second fails.
+fn exchange(app: &Path, beside: &Path, disk: &dyn Disk) -> Result<(), String> {
+    let failed = |e: io::Error| format!("could not put it at {}: {e}", app.display());
+    match disk.exchange(app, beside) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {}
+        // Also when macOS doesn't let one app change another: trying that in
+        // another way would only ask the person twice.
+        done => return done.map_err(failed),
+    }
+
+    // Not a name that `switch::tidy` deletes: if the Mac stops right here, this
+    // is where the app is.
+    let mut aside = beside.as_os_str().to_owned();
+    aside.push("-out");
+    let aside = PathBuf::from(aside);
+    disk.rename(app, &aside).map_err(failed)?;
+    if let Err(why) = disk.rename(beside, app) {
+        let why = failed(why);
+        return Err(match disk.rename(&aside, app) {
+            Ok(()) => why,
+            Err(e) => format!("{why}, and the one before is still at {}: {e}", aside.display()),
+        });
+    }
+    // Where it would be had the disk exchanged them.
+    let _ = disk.rename(&aside, beside);
+    Ok(())
+}
+
+/// Copies a bundle and waits until it is on the disk. One that fails leaves
+/// nothing behind, and one that is there already is somebody else's.
+fn copy(from: &Path, to: &Path, tools: &Tools) -> Result<(), String> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(format!("{} is in the way", to.display()));
+    }
+    let copied = clone(from, to)
+        .or_else(|_| {
+            // On another disk, or on one that can't. It can have begun.
+            remove(to);
+            tools.run("ditto", &[from.as_os_str(), to.as_os_str()]).map(drop)
+        })
+        .and_then(|()| sync_all_of(to).map_err(|e| e.to_string()));
+    match copied {
+        Ok(()) => switch::sync_folder(to),
+        Err(_) => remove(to),
+    }
+    copied.map_err(|why| format!("could not write {}: {why}", to.display()))
+}
+
+/// A copy that takes no time and no room, since both share what is on the disk.
+fn clone(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) };
+    #[cfg(target_os = "linux")]
+    let done = {
+        let _ = (from, to);
+        -1
+    };
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Has everything in a folder written out. A Mac's `File::sync_all` also waits
+/// for the disk itself to empty its memory, which would take seconds for all the
+/// files here. The caller does that once, for the folder that holds this one.
+fn sync_all_of(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            sync_all_of(&entry.path())?;
+        } else if kind.is_file() {
+            sync(&entry.path())?;
+        }
+    }
+    sync(folder)
+}
+
+fn sync(path: &Path) -> io::Result<()> {
+    let file = fs::File::open(path)?;
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // Some network drives can't.
+    let cannot = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+    if cannot { Ok(()) } else { Err(error) }
+}
+
+// ---- opening ---------------------------------------------------------------
+
+/// Waits for the process `$1` to end, looking ten times a second and `$2` times
+/// at most, and becomes the rest of its arguments.
+const WAIT: &str = r#"pid=$1 left=$2
+shift 2
+while [ "$left" -gt 0 ] && kill -0 "$pid" 2>/dev/null; do
+  sleep 0.1
+  left=$((left - 1))
+done
+exec "$@""#;
+
+/// Half a minute. If this process is still there by then, it hangs, and Tangle
+/// is opened all the same: that one waits as long again for the lock on the data
+/// folder, and then leaves it to Chromium what becomes of two. Somebody asked
+/// for a Tangle, and nothing at all would be the worst answer.
+const LOOKS: u32 = 300;
+
+/// A command that opens the app at `app` once this process has ended. Chromium
+/// has the profile until then, and macOS would take this one for the app that
+/// was asked for.
+pub fn opener(app: &Path) -> Command {
+    let var = |name: &str| std::env::var_os(name);
+    opener_after(std::process::id(), LOOKS, app, Tools::OF_THE_SYSTEM.bin, &var)
+}
+
+fn opener_after(pid: u32, looks: u32, app: &Path, bin: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", WAIT, "tangle", &pid.to_string(), &looks.to_string()]);
+    command.arg(Path::new(bin).join("open")).args(open_arguments(app, var));
+    command
+}
+
+/// What macOS opens starts with nothing of this process, so what a test or a
+/// second data folder relies on is handed on by name. `open` has `--env` in every
+/// macOS that this Chromium runs on, and without these variables, as it is for
+/// nearly everybody, it is not used.
+fn open_arguments(app: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Vec<OsString> {
+    // A new one, whatever macOS thinks is still open.
+    let mut arguments = vec![OsString::from("-n")];
+    for name in ["TANGLE_HOME", "TANGLE_UPDATE_URL", "TANGLE_UPDATE_RESTART"] {
+        let Some(mut value) = var(name).filter(|value| !value.is_empty()) else { continue };
+        // It won't be started in the folder this one was started in.
+        if name == "TANGLE_HOME"
+            && let Ok(whole) = std::path::absolute(&value)
+        {
+            value = whole.into();
+        }
+        let mut pair = OsString::from(name);
+        pair.push("=");
+        pair.push(value);
+        arguments.extend(["--env".into(), pair]);
+    }
+    arguments.push(app.into());
+    arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::check::tests::{Folder, NEWER, RUNNING};
+    use crate::update::install::Install;
+    use crate::update::manifest::Version;
+    use crate::update::record::{Record, Waiting};
+    use crate::update::switch::{Installed, Program, settle, tidy};
+    use std::cell::RefCell;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::time::Instant;
+
+    /// As in packaging/macos.sh, with the space.
+    const NAME: &str = "Tangle Browser.app";
+    const ID: &str = "com.lasagnapizza.tangle";
+    const TEAM: &str = "A1B2C3D4E5";
+
+    /// Stand-ins for Apple's programs. They insist on the arguments the real
+    /// ones get, and an image is a file that names a folder.
+    const HDIUTIL: &str = r#"echo "$1" >> "$0.log"
+case "$1" in
+  attach) [ "$2 $3 $4 $5" = "-nobrowse -readonly -noautoopen -mountpoint" ] && [ $# = 7 ] && cp -a "$(cat "$7")/." "$6" ;;
+  detach) find "$2" -mindepth 1 -delete ;;
+esac"#;
+    const DITTO: &str = r#"[ $# = 2 ] && [ ! -e "$2" ] && mkdir "$2" || exit 1
+here="${0%/*}"
+[ ! -e "$here/no-room" ] || { echo "$2: No space left on device" >&2; exit 1; }
+[ ! -e "$here/meanwhile" ] || "$here/meanwhile"
+cp -a "$1/." "$2""#;
+    const CODESIGN: &str = r#"case "$1" in
+  --verify)
+    [ "$2 $3" = "--deep --strict" ] && [ $# = 4 ] && [ ! -e "$4/Contents/damaged" ] && exit 0
+    echo "$4: a sealed resource is missing or invalid" >&2
+    exit 1 ;;
+  -dv) { echo "Executable=$2/Contents/MacOS/x"; echo "TeamIdentifier=$(cat "$2/Contents/team")"; } >&2 ;;
+esac"#;
+    const PLUTIL: &str = r#"[ "$1 $2 $3 $4" = "-convert json -o -" ] && [ $# = 5 ] && cat "$5""#;
+
+    fn script(file: &Path, text: &str) {
+        fs::write(file, format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A Mac with the old version installed.
+    struct Mac {
+        folder: Folder,
+        bin: String,
+        app: PathBuf,
+    }
+
+    impl Mac {
+        fn new(name: &str) -> Mac {
+            let folder = Folder::new(name);
+            let bin = folder.updates().with_file_name("usr bin");
+            fs::create_dir(&bin).unwrap();
+            for (name, text) in [("hdiutil", HDIUTIL), ("ditto", DITTO), ("codesign", CODESIGN), ("plutil", PLUTIL)] {
+                script(&bin.join(name), text);
+            }
+            let app = folder.updates().with_file_name("apps").join(NAME);
+            make(&app, RUNNING);
+            Mac { folder, bin: bin.to_str().unwrap().into(), app }
+        }
+
+        fn tools(&self) -> Tools<'_> {
+            Tools { bin: &self.bin, go_on: &|| true }
+        }
+
+        fn old(&self) -> PathBuf {
+            self.folder.updates().join("old")
+        }
+
+        /// The new version, unpacked.
+        fn new_app(&self) -> PathBuf {
+            let app = self.folder.updates().join("2.3.0-tangle.dmg.app");
+            if !app.exists() {
+                make(&app, NEWER);
+            }
+            app
+        }
+
+        /// A download with what `fill` puts at the top of the image.
+        fn image(&self, fill: impl Fn(&Path)) -> PathBuf {
+            let top = self.folder.updates().with_file_name("the image");
+            remove(&top);
+            fs::create_dir(&top).unwrap();
+            symlink("/Applications", top.join("Applications")).unwrap();
+            fill(&top);
+            let dmg = self.folder.updates().join("2.3.0-tangle.dmg");
+            fs::write(&dmg, top.to_str().unwrap()).unwrap();
+            dmg
+        }
+
+        fn prepare(&self, dmg: &Path) -> Result<PathBuf, String> {
+            prepare(dmg, &self.folder.updates(), &self.app, "2.3.0", &self.tools())
+        }
+
+        fn installed<'a>(&'a self, install: &'a Install, running: Version) -> Installed<'a> {
+            let mut installed = Installed::new(install, running);
+            installed.tools = self.tools();
+            installed
+        }
+
+        fn install(&self) -> Install {
+            Install::Mac(self.app.clone())
+        }
+
+        fn replace(&self, keep_old: Option<&Path>, disk: &dyn Disk) -> Result<(), String> {
+            replace(&self.app, marks(&self.app).unwrap(), &self.new_app(), keep_old, disk, &self.tools())
+        }
+
+        /// What is in the folder with the app.
+        fn beside(&self) -> Vec<String> {
+            let entries = fs::read_dir(self.app.parent().unwrap()).unwrap();
+            let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+
+        fn launch(&self, running: Version) -> bool {
+            let install = self.install();
+            settle(&self.folder.updates(), &install, running, true, &self.installed(&install, running), &|_| {})
+        }
+    }
+
+    /// A bundle that says its version, with a link in it as Chromium's has.
+    fn make(app: &Path, version: Version) {
+        for folder in ["MacOS", "_CodeSignature"] {
+            fs::create_dir_all(app.join("Contents").join(folder)).unwrap();
+        }
+        script(&app.join("Contents/MacOS/Tangle Browser"), &format!("[ \"$1\" = --version ] && echo {version}"));
+        plist(app, ID, "Tangle Browser");
+        fs::write(app.join("Contents/_CodeSignature/CodeResources"), version.to_string()).unwrap();
+        fs::write(app.join("Contents/team"), TEAM).unwrap();
+        symlink("MacOS", app.join("Contents/Current")).unwrap();
+    }
+
+    fn plist(app: &Path, identifier: &str, executable: &str) {
+        let info = serde_json::json!({ "CFBundleIdentifier": identifier, "CFBundleExecutable": executable });
+        fs::write(app.join("Contents/Info.plist"), info.to_string()).unwrap();
+    }
+
+    /// Which version a bundle is, if it is a whole one.
+    fn version(app: &Path) -> String {
+        assert!(app.join("Contents/Current").is_symlink(), "{}", app.display());
+        assert!(app.join("Contents/MacOS/Tangle Browser").is_file(), "{}", app.display());
+        fs::read_to_string(app.join("Contents/_CodeSignature/CodeResources")).unwrap()
+    }
+
+    fn hidden() -> String {
+        format!(".tangle-update-{}", std::process::id())
+    }
+
+    /// A disk on which some of it goes wrong. It counts the renames.
+    struct Bad {
+        exchange: i32,
+        failing: &'static [usize],
+        renamed: RefCell<usize>,
+    }
+
+    impl Bad {
+        fn new(exchange: i32, failing: &'static [usize]) -> Bad {
+            Bad { exchange, failing, renamed: RefCell::new(0) }
+        }
+    }
+
+    impl Disk for Bad {
+        fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(self.exchange))
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            *self.renamed.borrow_mut() += 1;
+            if self.failing.contains(&*self.renamed.borrow()) {
+                return Err(io::Error::from_raw_os_error(libc::EACCES));
+            }
+            fs::rename(from, to)
+        }
+    }
+
+    // Exchanging.
+
+    #[test]
+    fn the_new_app_takes_the_same_path() {
+        let mac = Mac::new("mac-same-path");
+        let install = mac.install();
+        let installed = mac.installed(&install, RUNNING);
+        assert_eq!(installed.version(), Ok(RUNNING));
+        installed.replace(&mac.new_app(), Some(&mac.old())).unwrap();
+        assert_eq!((version(&mac.app), version(&mac.old())), ("2.3.0".into(), "2.2.0".into()));
+        assert_eq!(version(&mac.new_app()), "2.3.0");
+        // The one that runs is still there, whole, until its process has ended.
+        assert_eq!(mac.beside(), [&hidden(), NAME]);
+        assert_eq!(version(&mac.app.with_file_name(hidden())), "2.2.0");
+        tidy(&install);
+        assert_eq!(mac.beside(), [NAME]);
+    }
+
+    #[test]
+    fn a_disk_that_cannot_exchange_two_takes_two_steps() {
+        for error in [libc::ENOTSUP, libc::EINVAL] {
+            let mac = Mac::new(&format!("mac-two-steps-{error}"));
+            mac.replace(Some(&mac.old()), &Bad::new(error, &[])).unwrap();
+            assert_eq!((version(&mac.app), version(&mac.old())), ("2.3.0".into(), "2.2.0".into()));
+            assert_eq!(mac.beside(), [&hidden(), NAME]);
+            assert_eq!(version(&mac.app.with_file_name(hidden())), "2.2.0");
+        }
+    }
+
+    #[test]
+    fn a_failed_second_move_puts_the_old_app_back() {
+        let mac = Mac::new("mac-second-move");
+        for failing in [&[1][..], &[2]] {
+            let why = mac.replace(Some(&mac.old()), &Bad::new(libc::ENOTSUP, failing)).unwrap_err();
+            assert!(why.contains("could not put it at"), "{why}");
+            assert_eq!((version(&mac.app), mac.beside()), ("2.2.0".into(), vec![NAME.to_string()]));
+            assert!(!mac.old().exists());
+        }
+    }
+
+    /// No app at the path any more, so every whole one counts.
+    #[test]
+    fn nothing_is_deleted_when_the_old_app_cannot_go_back() {
+        let mac = Mac::new("mac-no-way-back");
+        let why = mac.replace(Some(&mac.old()), &Bad::new(libc::ENOTSUP, &[2, 3])).unwrap_err();
+        let aside = format!("{}-out", hidden());
+        assert!(why.contains(&aside), "{why}");
+        assert_eq!(mac.beside(), [hidden(), aside.clone()]);
+        tidy(&mac.install());
+        assert_eq!(version(&mac.app.with_file_name(aside)), "2.2.0");
+        assert_eq!(version(&mac.old()), "2.2.0");
+    }
+
+    /// macOS can refuse to let one app change another. That is a failure like
+    /// any other, and not to be tried in a second way.
+    #[test]
+    fn a_refusal_leaves_everything_as_it_was() {
+        let mac = Mac::new("mac-refused");
+        let disk = Bad::new(libc::EPERM, &[]);
+        assert!(mac.replace(Some(&mac.old()), &disk).is_err());
+        assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
+        assert_eq!(*disk.renamed.borrow(), 0);
+    }
+
+    #[test]
+    fn something_in_the_way_is_left_alone() {
+        let mac = Mac::new("mac-in-the-way");
+        let beside = mac.app.with_file_name(hidden());
+        make(&beside, RUNNING);
+        assert!(mac.replace(Some(&mac.old()), &RealDisk).unwrap_err().contains("in the way"));
+        assert_eq!((version(&mac.app), version(&beside), mac.old().exists()), ("2.2.0".into(), "2.2.0".into(), false));
+    }
+
+    #[test]
+    fn putting_back_keeps_the_only_good_app() {
+        let mac = Mac::new("mac-put-back");
+        mac.replace(None, &RealDisk).unwrap();
+        assert_eq!((version(&mac.app), version(&mac.new_app())), ("2.3.0".into(), "2.3.0".into()));
+        assert!(!mac.old().exists());
+    }
+
+    #[test]
+    fn a_missing_app_is_not_created() {
+        let mac = Mac::new("mac-missing");
+        let ours = marks(&mac.app).unwrap();
+        // Not there, and there but no bundle.
+        for new in [mac.folder.updates().join("not-there"), mac.folder.put("a-file")] {
+            assert!(replace(&mac.app, ours, &new, Some(&mac.old()), &RealDisk, &mac.tools()).is_err());
+            assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
+        }
+        remove(&mac.app);
+        assert!(replace(&mac.app, ours, &mac.new_app(), Some(&mac.old()), &RealDisk, &mac.tools()).is_err());
+        assert!(mac.beside().is_empty());
+    }
+
+    #[test]
+    fn only_the_running_app_is_replaced_or_kept() {
+        let mac = Mac::new("mac-not-ours");
+        let install = mac.install();
+        let refused = |installed: &Installed, at: &str| {
+            assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+            assert_eq!((version(&mac.app).as_str(), mac.beside(), mac.old().exists()), (at, vec![NAME.to_string()], false));
+        };
+        // Nobody asked, and it says it is another one.
+        refused(&mac.installed(&install, RUNNING), "2.2.0");
+        let installed = mac.installed(&install, NEWER);
+        assert_eq!(installed.version(), Ok(RUNNING));
+        refused(&installed, "2.2.0");
+        // Written over in place since it was asked: the folder is the same.
+        let installed = mac.installed(&install, RUNNING);
+        assert_eq!(installed.version(), Ok(RUNNING));
+        fs::write(mac.app.join("Contents/_CodeSignature/CodeResources"), "2.9.0").unwrap();
+        refused(&installed, "2.9.0");
+    }
+
+    /// On a Mac the copies are clones, which `ditto` has no part in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_that_fails_leaves_nothing_behind() {
+        let mac = Mac::new("mac-no-room");
+        let no_room = Path::new(&mac.bin).join("no-room");
+        fs::write(&no_room, "").unwrap();
+        let why = mac.replace(Some(&mac.old()), &RealDisk).unwrap_err();
+        assert!(why.contains("No space left"), "{why}");
+        assert_eq!((version(&mac.app), mac.beside(), mac.folder.names()), ("2.2.0".into(), vec![NAME.to_string()], vec!["2.3.0-tangle.dmg.app".into()]));
+        fs::remove_file(no_room).unwrap();
+
+        // Somebody puts another one there while the new one is copied.
+        let by_hand = mac.folder.updates().with_file_name("by hand.app");
+        make(&by_hand, Version(2, 9, 0));
+        let text = format!("[ -e '{0}' ] && [ -e '{2}' ] && rm -r '{1}' && mv '{0}' '{1}'", by_hand.display(), mac.app.display(), mac.old().display());
+        script(&Path::new(&mac.bin).join("meanwhile"), &text);
+        assert_eq!(mac.replace(Some(&mac.old()), &RealDisk), Err(switch::CHANGED.into()));
+        assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.9.0".into(), vec![NAME.to_string()], false));
+    }
+
+    /// The same way there and back as an AppImage, one launch after another.
+    #[test]
+    fn an_app_that_never_draws_is_put_back() {
+        let mac = Mac::new("mac-there-and-back");
+        let waiting = Waiting { file: mac.new_app(), ..mac.folder.waiting("2.3.0") };
+        Record { waiting: Some(waiting), ..Record::default() }.save(&mac.folder.updates()).unwrap();
+        assert!(mac.launch(RUNNING), "{}", mac.folder.log());
+        assert_eq!(version(&mac.app), "2.3.0");
+        // One that dies before its first frame, twice.
+        for _ in 0..2 {
+            assert!(!mac.launch(NEWER));
+            assert_eq!((version(&mac.old()), mac.beside()), ("2.2.0".into(), vec![NAME.to_string()]));
+        }
+        assert!(mac.launch(NEWER), "{}", mac.folder.log());
+        assert_eq!(version(&mac.app), "2.2.0");
+        assert!(!mac.launch(RUNNING));
+        assert_eq!((mac.beside(), mac.old().exists()), (vec![NAME.to_string()], false));
+        assert!(mac.folder.saved().given_up("2.3.0"));
+        assert!(!mac.new_app().with_extension("").exists());
+    }
+
+    // Unpacking.
+
+    #[test]
+    fn an_image_becomes_an_app_that_is_ready() {
+        let mac = Mac::new("mac-unpack");
+        for team in [TEAM, "not set"] {
+            let dmg = mac.image(|top| {
+                make(&top.join(NAME), NEWER);
+                fs::write(top.join(NAME).join("Contents/team"), team).unwrap();
+            });
+            fs::write(mac.app.join("Contents/team"), team).unwrap();
+            // A Tangle that was killed at it left these.
+            fs::create_dir_all(mac.folder.updates().join("mount/still there")).unwrap();
+            fs::create_dir_all(mac.folder.updates().join("unpacked.part/Tangle.app/half")).unwrap();
+            let ready = mac.prepare(&dmg).unwrap();
+            assert_eq!(version(&ready), "2.3.0");
+            // The image is gone, and so are the places it was unpacked in.
+            assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg.app"]);
+        }
+        let log = fs::read_to_string(format!("{}/hdiutil.log", mac.bin)).unwrap();
+        assert_eq!(log, "detach\nattach\ndetach\n".repeat(2));
+    }
+
+    #[test]
+    fn an_image_that_is_not_what_it_should_be_is_refused() {
+        let mac = Mac::new("mac-refuse");
+        let with = |change: &dyn Fn(&Path)| {
+            let dmg = mac.image(|top| {
+                make(&top.join(NAME), NEWER);
+                change(&top.join(NAME));
+            });
+            let why = mac.prepare(&dmg).unwrap_err();
+            // The download stays for the next try, and nothing else does.
+            assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"], "{why}");
+            why
+        };
+        let team = |team: &'static str| move |app: &Path| fs::write(app.join("Contents/team"), team).unwrap();
+        let refusals = [
+            (with(&|app| fs::write(app.join("Contents/damaged"), "").unwrap()), "a sealed resource"),
+            (with(&team("Z9Z9Z9Z9Z9")), "signed by Z9Z9Z9Z9Z9 and this copy by A1B2C3D4E5"),
+            (with(&team("not set")), "signed by nobody"),
+            (with(&team("")), "names no team"),
+            (with(&|app| plist(app, "com.example.other", "Tangle Browser")), "com.example.other"),
+            (with(&|app| plist(app, ID, "../../../../bin/sh")), "no name for a program"),
+            (with(&|app| fs::write(app.join("Contents/Info.plist"), "<plist>").unwrap()), "makes no sense"),
+            (with(&|app| script(&app.join("Contents/MacOS/Tangle Browser"), "echo 2.2.0")), "it is 2.2.0 and not 2.3.0"),
+            (with(&|app| script(&app.join("Contents/MacOS/Tangle Browser"), "echo too old >&2; exit 1")), "too old"),
+            (with(&|app| make(&app.with_file_name("Second.app"), NEWER)), "2 apps"),
+            (with(&remove), "0 apps"),
+            (
+                with(&|app| {
+                    fs::rename(app, app.with_file_name("elsewhere")).unwrap();
+                    symlink("elsewhere", app).unwrap();
+                }),
+                "not a folder",
+            ),
+        ];
+        for (why, expected) in refusals {
+            assert!(why.contains(expected), "{why}");
+        }
+        // This copy has no team, and the new one does.
+        fs::write(mac.app.join("Contents/team"), "not set").unwrap();
+        assert!(with(&|_| {}).contains("and this copy by nobody"));
+
+        // Not an image at all.
+        let dmg = mac.folder.put("2.3.0-tangle.dmg");
+        assert!(mac.prepare(&dmg).unwrap_err().contains("hdiutil"));
+        assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"]);
+    }
+
+    #[test]
+    fn closing_stops_the_unpacking_and_lets_go_of_the_image() {
+        let mac = Mac::new("mac-stopped");
+        let dmg = mac.image(|top| make(&top.join(NAME), NEWER));
+        script(&Path::new(&mac.bin).join("ditto"), "mkdir \"$2\"; sleep 30");
+        let to = mac.folder.updates().join("unpacked.part/Tangle.app");
+        let started = Instant::now();
+        let tools = Tools { go_on: &|| !to.exists(), ..mac.tools() };
+        let why = prepare(&dmg, &mac.folder.updates(), &mac.app, "2.3.0", &tools).unwrap_err();
+        assert!(why.contains("stopped"), "{why}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"]);
+    }
+
+    #[test]
+    fn the_team_is_read_from_what_codesign_says() {
+        let said = |team: &str| {
+            let text = format!(
+                "Executable=/Applications/Tangle Browser.app/Contents/MacOS/Tangle Browser\nIdentifier={ID}\n\
+                 Format=app bundle with Mach-O thin (arm64)\nCodeDirectory v=20500 size=9999 flags=0x10000(runtime) \
+                 hashes=300+7 location=embedded\nSignature size=9047\nTimestamp=21 Dec 2026 at 12:00:00\n{team}\n\
+                 Runtime Version=15.0.0\nSealed Resources version=2 rules=13 files=300\nInternal requirements count=1 size=180"
+            );
+            team_in(&text.lines().map(str::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(said("TeamIdentifier=A1B2C3D4E5"), Some(Some(TEAM.into())));
+        assert_eq!(said("TeamIdentifier=not set"), Some(None));
+        assert_eq!(said("TeamIdentifier="), None);
+        assert_eq!(said("Signature=adhoc"), None);
+        assert_eq!(said("TeamIdentifier=A1B2C3D4E5\nTeamIdentifier=not set"), None);
+    }
+
+    // Opening.
+
+    #[test]
+    fn an_app_is_opened_once_this_one_has_ended() {
+        let mac = Mac::new("mac-open");
+        let seen = mac.folder.updates().join("seen");
+        script(&Path::new(&mac.bin).join("open"), &format!("printf '%s\\n' \"$@\" > '{0}.tmp'; mv '{0}.tmp' '{0}'", seen.display()));
+        let var = |name: &str| (name == "TANGLE_HOME").then(|| "/a folder/$(x) \"y\"".into());
+        let open = |pid, looks| switch::spawn(&mut opener_after(pid, looks, &mac.app, &mac.bin, &var)).unwrap();
+
+        // Waited for in a thread, or it would be a zombie, which is still there.
+        let mut one = Command::new("sleep").arg("1").spawn().unwrap();
+        let started = Instant::now();
+        let mut opening = open(one.id(), LOOKS);
+        let waited = std::thread::spawn(move || one.wait());
+        opening.wait().unwrap();
+        waited.join().unwrap().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+        let expected = format!("-n\n--env\nTANGLE_HOME=/a folder/$(x) \"y\"\n{}\n", mac.app.display());
+        assert_eq!(fs::read_to_string(&seen).unwrap(), expected);
+
+        // One that never ends is not waited for for ever.
+        fs::remove_file(&seen).unwrap();
+        let started = Instant::now();
+        open(std::process::id(), 3).wait().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300) && seen.exists());
+    }
+
+    #[test]
+    fn only_what_was_set_is_handed_on() {
+        let app = Path::new("/Applications/Tangle Browser.app");
+        let none = open_arguments(app, &|_| None);
+        assert_eq!(none, ["-n", "/Applications/Tangle Browser.app"]);
+        assert_eq!(open_arguments(app, &|_| Some("".into())), none);
+        let all = open_arguments(app, &|name| {
+            Some(if name == "TANGLE_HOME" { "data" } else { "1" }.into())
+        });
+        let home = format!("TANGLE_HOME={}", std::env::current_dir().unwrap().join("data").display());
+        assert_eq!(
+            all,
+            ["-n", "--env", &home, "--env", "TANGLE_UPDATE_URL=1", "--env", "TANGLE_UPDATE_RESTART=1", "/Applications/Tangle Browser.app"]
+        );
+    }
+
+    /// Apple's own programs, with a small app signed on the spot.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_real_programs_do_what_is_asked_of_them() {
+        let mac = Mac::new("mac-real");
+        let tools = Tools::OF_THE_SYSTEM;
+        let sign = |app: &Path, version: Version| {
+            remove(app);
+            fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            script(&app.join("Contents/MacOS/Tangle Browser"), &format!("echo {version}"));
+            let plist = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>CFBundleIdentifier</key><string>{ID}</string><key>CFBundlePackageType</key><string>APPL</string>\
+                 <key>CFBundleExecutable</key><string>Tangle Browser</string></dict></plist>\n"
+            );
+            fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+            tools.run("codesign", &["--force", "--sign", "-"].map(OsStr::new).into_iter().chain([app.as_os_str()]).collect::<Vec<_>>()).unwrap();
+        };
+        sign(&mac.app, RUNNING);
+        let top = mac.folder.updates().with_file_name("the image");
+        fs::create_dir(&top).unwrap();
+        symlink("/Applications", top.join("Applications")).unwrap();
+        sign(&top.join(NAME), NEWER);
+        let dmg = mac.folder.updates().join("2.3.0-tangle.dmg");
+        let create = ["create", "-volname", "Tangle Browser", "-fs", "HFS+", "-srcfolder"].map(OsStr::new);
+        tools.run("hdiutil", &create.into_iter().chain([top.as_os_str(), dmg.as_os_str()]).collect::<Vec<_>>()).unwrap();
+
+        let ready = prepare(&dmg, &mac.folder.updates(), &mac.app, "2.3.0", &tools).unwrap();
+        assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg.app"]);
+        let install = mac.install();
+        let installed = Installed::new(&install, RUNNING);
+        assert_eq!(installed.version(), Ok(RUNNING));
+        installed.replace(&ready, Some(&mac.old())).unwrap();
+        assert_eq!(installed.version(), Ok(NEWER));
+        assert_eq!(mac.beside(), [&hidden(), NAME]);
+        // What was cloned is still what was signed.
+        check(&mac.app, &mac.old(), &tools).unwrap();
+        // And one by one, without clones.
+        remove(&mac.app.with_file_name(hidden()));
+        tools.run("ditto", &[mac.old().as_os_str(), mac.app.with_file_name("copy.app").as_os_str()]).unwrap();
+        check(&mac.app.with_file_name("copy.app"), &mac.app, &tools).unwrap();
+    }
+}

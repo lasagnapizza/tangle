@@ -94,7 +94,10 @@ pub fn stuck(install: &Install) -> Option<Stuck> {
     let folder = match install {
         // That of the file itself: started through a link, the link stays.
         Install::AppImage(file) => &real(file).parent()?.to_path_buf(),
-        Install::Mac(app) => return mac_stuck(app, can_write(app.parent()?)),
+        Install::Mac(app) => {
+            let app = real(app);
+            return mac_stuck(&app, can_write(app.parent()?));
+        }
         Install::Windows(folder) => folder,
         Install::ByHand => return None,
     };

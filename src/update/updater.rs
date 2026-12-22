@@ -86,7 +86,7 @@ impl State {
 pub(super) struct Updater {
     /// Holds the record, the log and the downloads.
     pub(super) dir: PathBuf,
-    install: Install,
+    pub(super) install: Install,
     running: Version,
     state: Mutex<State>,
     repaint: Box<dyn Fn() + Send + Sync>,

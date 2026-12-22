@@ -26,9 +26,17 @@
 #             old version again
 #   by-hand   somebody puts the new version over the file while the old one is
 #             open with an update ready: it is left as it is, and opens
+#   cmd-q     only on a Mac: an ordinary quit, with a closer look at what it
+#             leaves behind until the next launch
 #
 # On Linux it brings its own screen (Xvfb). With APPIMAGE_EXTRACT_AND_RUN=1 the
 # AppImage unpacks itself to run, for machines without FUSE.
+#
+# On a Mac the builds are .dmg files, and the old one is installed into a
+# temporary folder first, never into Applications. It needs somebody logged in
+# at a screen, and no leave to control the Mac. A Mac app can end in two ways,
+# and both are tried: `restart` closes the window, and wherever this script
+# closes Tangle itself, macOS asks it to quit, as Cmd+Q does.
 set -euo pipefail
 
 die() {
@@ -38,8 +46,9 @@ die() {
 
 # ---- what is different on each system -------------------------------------
 #
-# The cases further down only use these. For a Mac or Windows, add a branch to
-# `system` and a version of each function:
+# The cases further down only use these. Those for Linux come first, and a Mac
+# has its own instead of some of them. For Windows, add a branch to `system` and
+# a version of each function:
 #
 #   screen         gets a screen to draw on, if one is needed
 #   version_of     prints the version of a build that is not installed
@@ -48,11 +57,14 @@ die() {
 #   launch         starts $app with the given arguments, in the background
 #   ours           prints the ids of all processes of Tangle that belong to us
 #   close_window   closes the window as a person would
+#   put_by_hand    puts the build $1 in the place of $app, as a person would
 #   nothing_held   succeeds once nothing of the version before is in use
+#   let_go         undoes what deleting $work does not
 
 system() {
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) echo linux-x86_64 ;;
+    Darwin-arm64) echo macos-arm64 ;;
     *) die "This test does not know $(uname -s) on $(uname -m) yet." ;;
   esac
 }
@@ -147,6 +159,108 @@ PY
 # One mount at most: that of the version that is open.
 one_mount() { [ "$(grep -c "^$(basename "$app") " /proc/mounts)" -le 1 ]; }
 nothing_held() { until_true 15 one_mount; }
+
+put_by_hand() {
+  # As a file manager does it. A program that runs can't be written into.
+  cp "$1" "$app.copy"
+  chmod 755 "$app.copy"
+  mv "$app.copy" "$app"
+}
+
+let_go() { :; }
+
+on_a_mac() { [ "$(uname -s)" = Darwin ]; }
+
+if on_a_mac; then
+  # Everything here has a space in its name, as it has for people.
+  bundle="Tangle Browser.app"
+  inside="Contents/MacOS/Tangle Browser"
+
+  screen() { :; }
+
+  # The real home folder stays: macOS keeps the passwords' keychain in it, and
+  # Chromium asks for that. Tangle's own data goes where TANGLE_HOME says.
+  isolated() { env "$@"; }
+
+  # The app in the disk image $1, copied out of it the first time.
+  unpacked() {
+    local place
+    place="$work/builds/$(printf %s "$1" | cksum | tr -dc 0-9)"
+    if [ ! -d "$place/$bundle" ]; then
+      mkdir -p "$place/image"
+      hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$place/image" "$1" > /dev/null || die "$1 can't be opened."
+      ditto "$place/image/$bundle" "$place/$bundle" || die "There is no $bundle in $1."
+      hdiutil detach "$place/image" > /dev/null || true
+    fi
+    echo "$place/$bundle"
+  }
+
+  version_of() {
+    local build
+    build="$(unpacked "$1")" || return 1
+    isolated TANGLE_HOME="$work/not-made" "$build/$inside" --version 2> /dev/null
+  }
+
+  install_old() {
+    app="$work/apps/$bundle"
+    mkdir -p "$work/apps"
+    ditto "$(unpacked "$old")" "$app"
+  }
+
+  same_app() { diff -rq "$1" "$2" > /dev/null; }
+  installed() { same_app "$(unpacked "$1")" "$app"; }
+
+  # By its full path and not through macOS, so that it gets these variables. One
+  # that opens again comes through macOS.
+  launch() {
+    isolated TANGLE_HOME="$data" TANGLE_UPDATE_URL="$url" \
+      TANGLE_UPDATE_RESTART="${restart:-}" "$app/$inside" "$@" >> "$work/out.txt" 2>&1 &
+    launched=$!
+  }
+
+  # The processes that were started from the folder $1 of the app. A Mac's `ps`
+  # shows the whole path of a program.
+  started_from() {
+    local id path
+    ps -axww -o pid=,comm= | while read -r id path; do
+      case "$path" in "$1"/*) echo "$id" ;; esac
+    done
+  }
+  ours() { started_from "$app/Contents"; }
+
+  # What the Dock does for "Quit", and what Cmd+Q comes down to. A key press or a
+  # click from outside would need leave to control the Mac, and this does not.
+  close_window() {
+    local id
+    id="$(started_from "$app/Contents/MacOS")"
+    [ -n "$id" ] || die "There is no Tangle to close."
+    osascript -l JavaScript - "$id" <<'JS' > /dev/null || die "macOS did not ask it to quit."
+ObjC.import("AppKit");
+function run(argv) {
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
+  if (!app || app.isNil()) throw new Error("macOS knows no app with this id");
+  if (!app.terminate) throw new Error("macOS would not ask it");
+}
+JS
+  }
+
+  put_by_hand() {
+    # As the Finder does it: the one that is there goes to the bin.
+    ditto "$(unpacked "$1")" "$app.copy"
+    mv "$app" "$work/bin.app"
+    mv "$app.copy" "$app"
+  }
+
+  one_open() { [ "$(started_from "$app/Contents/MacOS" | wc -l)" -le 1 ]; }
+  nothing_held() { until_true 15 one_open; }
+
+  let_go() {
+    local image
+    for image in "$data/updates/mount" "$work"/builds/*/image; do
+      [ ! -d "$image" ] || hdiutil detach -force "$image" > /dev/null 2>&1 || true
+    done
+  }
+fi
 
 # ---- the same everywhere ---------------------------------------------------
 
@@ -287,6 +401,7 @@ finish() {
     tail -n 20 "$data/cef.log" >&2 2> /dev/null || true
   fi
   wait 2> /dev/null || true
+  let_go
   rm -rf "$work"
   exit "$result"
 }
@@ -353,10 +468,7 @@ case_by-hand() {
   publish "$new"
   launch
   expect "$published is ready"
-  # As a file manager does it. A program that runs can't be written into.
-  cp "$new" "$app.copy"
-  chmod 755 "$app.copy"
-  mv "$app.copy" "$app"
+  put_by_hand "$new"
   close_window
   expect_closed
   expect "not switching, $published is installed by now"
@@ -389,10 +501,36 @@ case_broken() {
   expect_same_board
 }
 
+# Cmd+Q ends the program from inside, right after the switch.
+case_cmd-q() {
+  on_a_mac || die "This case is for a Mac only."
+  local before
+  publish "$new"
+  launch
+  expect "$published is ready"
+  close_window
+  expect_closed
+  wait "$launched" || die "It did not end well."
+  [ "$(times_logged "switched to $published")" = 1 ] || die "It did not switch, or not once."
+  [ "$(times_logged "opened Tangle again")" = 0 ] || die "It opened again without being asked to."
+  expect_installed "$new"
+  # Chromium ran from the old one until the end, so that is still there, whole.
+  before="$(find "$(dirname "$app")" -maxdepth 1 -name ".tangle-update-*")"
+  same_app "$(unpacked "$old")" "$before" || die "The version before is not whole: $before"
+  same_app "$(unpacked "$old")" "$data/updates/old" || die "The way back is not whole."
+  [ "$(cards)" = "$board_before" ] || die "The board was not saved."
+  sleep 2
+  none_open || die "Something is open again."
+  launch
+  expect "first frame of $published"
+  expect_clean
+  expect_same_board
+}
+
 back_twice() { [ "$(times_logged "first frame of $1")" = 2 ]; }
 
 main() {
-  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand]"
+  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand|cmd-q]"
   old="$(realpath "$1")"
   new="$(realpath "$2")"
   local name="${3:-restart}"
@@ -401,7 +539,8 @@ main() {
   command -v rsign > /dev/null || command -v minisign > /dev/null || die "Neither rsign nor minisign is installed."
   system > /dev/null
 
-  work="$(mktemp -d)"
+  # Without links in it: a Mac's has one, and `ps` shows where it leads.
+  work="$(cd "$(mktemp -d)" && pwd -P)"
   data="$work/data"
   helpers=()
   restart=""

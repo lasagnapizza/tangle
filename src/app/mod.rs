@@ -1016,6 +1016,12 @@ impl eframe::App for Tangle {
             }
         }
         self.nodes.clear();
+        // Last, because Cmd+Q ends the program right after this. Closing the
+        // window goes on in `main`, which leaves the switch to this on a Mac.
+        if cfg!(target_os = "macos") {
+            update::stop();
+            update::on_quit();
+        }
     }
 }
 

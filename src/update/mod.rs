@@ -6,6 +6,8 @@
 //! something is asked of a server, downloaded or checked. A check works on a
 //! copy of the record, and only what a check decides is copied back.
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod bundle;
 mod check;
 pub mod fetch;
 mod handover;
@@ -237,9 +239,9 @@ pub fn restart_after_quit() {
     RESTART.store(true, Ordering::Relaxed);
 }
 
-/// The window is gone. From here on the thread leaves the record and the files
-/// alone, so that they can be used for a switch, and a Tangle that is started
-/// waits until this one has ended.
+/// The window is gone, or about to be. From here on the thread leaves the record
+/// and the files alone, so that they can be used for a switch, and a Tangle that
+/// is started waits until this one has ended. A second call changes nothing.
 pub fn stop() {
     if let Some(updater) = UPDATER.get() {
         updater.stop();
@@ -247,16 +249,24 @@ pub fn stop() {
     say(Word::Closing);
 }
 
-/// The last thing Tangle does, after `stop` and once everything is saved and Chromium has let go
-/// of its profile: a new Tangle would otherwise hand itself over to this one.
+/// The last thing Tangle does, after `stop` and once everything is saved.
+///
+/// Elsewhere Chromium has let go of its profile by then. On a Mac it has not:
+/// this is called at the end of `on_exit`, which Cmd+Q never comes back from. So
+/// there the lock is kept until the process is gone, or a Tangle started now
+/// would hand itself over to this one, and `open_again` waits for that too.
+/// Closing the window does go on from there, with everything done: a second call
+/// would find nothing to do.
 pub fn on_quit() {
     let install = install::which(&Surroundings::now());
     if let Some(updater) = UPDATER.get() {
         updater.switch(&Installed::new(&install, Version::running()));
     }
-    drop(lock().take());
+    if cfg!(not(target_os = "macos")) {
+        drop(lock().take());
+    }
     // Whatever became of the switch: the person asked for a Tangle.
-    if RESTART.load(Ordering::Relaxed) {
+    if RESTART.swap(false, Ordering::Relaxed) {
         let running = Version::running();
         record::log(&match switch::open_again(&install) {
             Ok(()) => format!("on quitting {running}: opened Tangle again"),

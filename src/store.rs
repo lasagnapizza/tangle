@@ -175,11 +175,10 @@ pub fn now_secs() -> u64 {
 }
 
 /// A crash half way leaves the old file, not a cut one.
-pub fn write_atomic(path: &std::path::Path, text: &str) {
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(tmp, path);
-    }
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, path)
 }
 
 pub fn load_state() -> AppState {
@@ -191,7 +190,7 @@ pub fn load_state() -> AppState {
 
 pub fn save_state(state: &AppState) {
     if let Ok(text) = serde_json::to_string_pretty(state) {
-        write_atomic(&data_dir().join("state.json"), &text);
+        let _ = write_atomic(&data_dir().join("state.json"), &text);
     }
 }
 
@@ -225,7 +224,7 @@ pub fn load_board(id: u64) -> Option<SavedBoard> {
 
 pub fn save_board(id: u64, board: &SavedBoard) {
     if let Ok(text) = serde_json::to_string_pretty(board) {
-        write_atomic(&board_path(id), &text);
+        let _ = write_atomic(&board_path(id), &text);
     }
 }
 

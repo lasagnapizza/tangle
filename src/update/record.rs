@@ -25,6 +25,8 @@ const TRIES: u8 = 3;
 const FAILED_STARTS: u8 = 2;
 /// The log is for finding out what went wrong lately, not for keeping.
 const LOG_LIMIT: usize = 64 * 1024;
+/// One line of it, so that a long one cannot push out all the rest.
+const LINE_LIMIT: usize = 2 * 1024;
 
 /// A version that is downloaded and checked, ready to be switched to.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -45,8 +47,10 @@ pub struct Attempt {
     pub starts: u8,
 }
 
-/// `record.json`. A field a later version adds is filled in when missing, so a
-/// record written by either side of an update can still be read.
+/// `record.json`, written by one side of an update and read by the other. A
+/// field missing from `Record` itself is filled in. `Attempt`, `Waiting` and
+/// `Release` have no such default: a field added to one of them later needs its
+/// own, or the whole record is unreadable right after an update.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
@@ -72,8 +76,9 @@ pub enum Launch {
 }
 
 impl Record {
-    /// Anything unreadable is a fresh record: the worst that loses is a check
-    /// or a download done again.
+    /// Anything unreadable is a fresh record. That loses what was waiting and
+    /// the tries, and also an attempt under way with its way back to the old
+    /// version.
     pub fn load(dir: &Path) -> Record {
         std::fs::read_to_string(dir.join("record.json"))
             .ok()
@@ -81,10 +86,11 @@ impl Record {
             .unwrap_or_default()
     }
 
-    pub fn save(&self, dir: &Path) {
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            store::write_atomic(&dir.join("record.json"), &text);
-        }
+    /// Tries and counted starts only exist once this has worked, so a caller
+    /// about to move files must not go on when it has not.
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(self)?;
+        store::write_atomic(&dir.join("record.json"), &text)
     }
 
     /// Whether to look for a new version. A time in the future means the clock
@@ -120,6 +126,10 @@ impl Record {
             if attempt.starts >= FAILED_STARTS && attempt.old.is_some() {
                 self.tries.insert(attempt.version.clone(), TRIES);
                 self.waiting = None;
+                // Kept: putting back can fail or be cut short, and the next
+                // launch must then ask for it again. Once the old version runs,
+                // the attempt names another one and is dropped above.
+                self.attempt = Some(attempt.clone());
                 return Launch::PutBack(attempt);
             }
             attempt.starts = attempt.starts.saturating_add(1);
@@ -177,7 +187,11 @@ pub fn log(line: &str) {
 fn log_in(dir: &Path, line: &str) {
     let path = dir.join("log.txt");
     let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
-    let _ = writeln!(file, "{} {line}", store::now_secs());
+    let mut end = line.len().min(LINE_LIMIT);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let _ = writeln!(file, "{} {}", store::now_secs(), &line[..end]);
     drop(file);
 
     let Ok(text) = std::fs::read_to_string(&path) else { return };
@@ -185,7 +199,8 @@ fn log_in(dir: &Path, line: &str) {
         // From the first line that starts inside the last half.
         let half = text.len() - text.len() / 2;
         let start = text.as_bytes()[half - 1..].iter().position(|&b| b == b'\n').map_or(text.len(), |at| half + at);
-        store::write_atomic(&path, &text[start..]);
+        // A log that could not be cut is cut at a later line.
+        let _ = store::write_atomic(&path, &text[start..]);
     }
 }
 
@@ -299,10 +314,36 @@ mod tests {
         assert_eq!(record.launch(RUNNING, true, true), Launch::Open);
         assert_eq!(record.launch(RUNNING, true, true), Launch::Open);
         let attempt = Attempt { version: "2.1.0".into(), old: Some("old".into()), starts: 2 };
-        assert_eq!(record.launch(RUNNING, true, true), Launch::PutBack(attempt));
+        assert_eq!(record.launch(RUNNING, true, true), Launch::PutBack(attempt.clone()));
         assert!(record.given_up("2.1.0"));
-        assert_eq!(record.attempt, None);
+        // Kept until the old version is seen to run.
+        assert_eq!(record.attempt, Some(attempt));
         assert_eq!(record.waiting, None);
+    }
+
+    #[test]
+    fn a_failed_put_back_is_tried_again() {
+        let mut record = switched(Some("old"));
+        record.launch(RUNNING, true, true);
+        record.launch(RUNNING, true, true);
+        let attempt = Attempt { version: "2.1.0".into(), old: Some("old".into()), starts: 2 };
+        for _ in 0..300 {
+            assert_eq!(record.launch(RUNNING, true, true), Launch::PutBack(attempt.clone()));
+        }
+    }
+
+    #[test]
+    fn the_old_version_is_left_alone_after_a_put_back() {
+        let mut record = switched(Some("old"));
+        for _ in 0..3 {
+            record.launch(RUNNING, true, true);
+        }
+        assert_eq!(record.launch(Version(2, 0, 0), true, true), Launch::Open);
+        assert_eq!(record.attempt, None);
+        // Downloaded again, it is still not switched to.
+        record.waiting = Some(waiting("2.1.0"));
+        assert_eq!(record.launch(Version(2, 0, 0), true, true), Launch::Open);
+        assert_eq!(record.attempt, None);
     }
 
     #[test]
@@ -349,6 +390,38 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_record_loads_again() {
+        let dir = folder("round-trip");
+        let record = Record { last_try: NOW, partial: true, ..switched(Some("old")) };
+        record.save(&dir).unwrap();
+        assert_eq!(json(&Record::load(&dir)), json(&record));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_record_is_a_fresh_one() {
+        let dir = folder("damaged");
+        std::fs::write(dir.join("record.json"), r#"{"last_try":5,"#).unwrap();
+        assert_eq!(json(&Record::load(&dir)), json(&Record::default()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_record_with_fields_missing_still_loads() {
+        let dir = folder("missing");
+        std::fs::write(dir.join("record.json"), r#"{"last_try":5}"#).unwrap();
+        assert_eq!(json(&Record::load(&dir)), json(&Record { last_try: 5, ..Record::default() }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_says_so() {
+        let dir = folder("nowhere");
+        assert!(Record::default().save(&dir.join("not-there")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_log_is_cut_to_its_last_half() {
         let dir = folder("log");
         let line = "x".repeat(1000);
@@ -364,6 +437,20 @@ mod tests {
             assert!(words[0].parse::<u64>().is_ok() && words[2] == line, "{kept}");
         }
         assert!(text.ends_with(&format!("199 {line}\n")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_long_line_does_not_empty_the_log() {
+        let dir = folder("long-line");
+        log_in(&dir, "before");
+        // Three bytes each, so 2 KB falls inside one.
+        log_in(&dir, &"\u{20ac}".repeat(100_000));
+        let text = std::fs::read_to_string(dir.join("log.txt")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with(" before"));
+        assert_eq!(lines[1].split_once(' ').unwrap().1, "\u{20ac}".repeat(682));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -7,8 +7,10 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`release.yml` builds the Linux, Windows and macOS downloads and opens a draft
-release. Nothing is public until you publish the draft.
+`release.yml` builds the Linux, Windows and macOS downloads. Then it waits for
+you: agree in the run (Review deployments) within three days, before GitHub drops
+the files. It signs the list for updates and opens a draft release. Nothing is
+public until you publish the draft.
 
 To build without releasing, run the workflow by hand (Actions, Release, Run
 workflow). The files stay with that run for three days.
@@ -70,11 +72,13 @@ out `-E`, or it makes a kind of key that Tangle can't read.
 
 - Put the second line of each `.pub` file in `packaging/update-keys.txt`:
   `update.pub` first, `spare.pub` second, and commit it.
-- Give GitHub the first secret key and its password:
+- Set up the [environment](#who-can-release) first, and give it the first secret
+  key and its password. Never put them in the repository's own secrets, where any
+  workflow on any branch can read them:
 
   ```sh
-  gh secret set UPDATE_KEY --repo lasagnapizza/tangle < update.key
-  gh secret set UPDATE_KEY_PASSWORD --repo lasagnapizza/tangle    # asks for it
+  gh secret set UPDATE_KEY --env release --repo lasagnapizza/tangle < update.key
+  gh secret set UPDATE_KEY_PASSWORD --env release --repo lasagnapizza/tangle    # asks for it
   ```
 
 - Keep both secret keys and their passwords somewhere safe and offline. The
@@ -82,6 +86,22 @@ out `-E`, or it makes a kind of key that Tangle can't read.
 
 The first release with keys has to be installed by hand by everyone. Copies
 from before it never look for updates.
+
+### Who can release
+
+Whoever gets a file signed can run it on everybody's computer. Two settings on
+GitHub guard that:
+
+- Settings, Environments, New environment, `release`. Tick "Required reviewers"
+  and add yourself. Under "Deployment branches and tags" choose "Selected branches
+  and tags" and add one rule, for tags: `v*`. The two secrets go in here.
+- Settings, Rules, Rulesets, New tag ruleset. Make it active for tags that match
+  `v*`, tick "Restrict creations", "Restrict updates" and "Restrict deletions", and
+  let only the people who release bypass it.
+
+Look at what the tag points to before you agree. None of this stops bad code that
+is already in the tagged commit, or in a crate it uses, and an administrator of
+the repository can change both settings.
 
 ### Publishing
 
@@ -111,7 +131,7 @@ If it is the key in use, the spare takes over, for good:
 1. Make a new spare.
 2. In `packaging/update-keys.txt`, put the old spare first and the new one
    second.
-3. Set both secrets to the old spare and its password.
+3. Set both secrets of the environment to the old spare and its password.
 4. Release.
 
 If it is the spare:

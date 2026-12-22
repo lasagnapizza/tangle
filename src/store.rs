@@ -9,6 +9,7 @@
 //! <data>/profile/              Chromium's profile (cookies, logins)
 //! <data>/updates/              a downloaded update, its record and its log
 //! <data>/running.lock          held by the Tangle that is open
+//! <data>/running.word          only on Windows: what that one is doing
 //! ```
 
 use serde::{Deserialize, Serialize};

@@ -28,6 +28,9 @@
 #             open with an update ready: it is left as it is, and opens
 #   cmd-q     only on a Mac: an ordinary quit, with a closer look at what it
 #             leaves behind until the next launch
+#   in-between  only on Windows: quit with an update ready, and started again
+#             with an address while the installer works. The new version opens,
+#             once, with that address
 #
 # On Linux it brings its own screen (Xvfb). With APPIMAGE_EXTRACT_AND_RUN=1 the
 # AppImage unpacks itself to run, for machines without FUSE.
@@ -37,6 +40,11 @@
 # at a screen, and no leave to control the Mac. A Mac app can end in two ways,
 # and both are tried: `restart` closes the window, and wherever this script
 # closes Tangle itself, macOS asks it to quit, as Cmd+Q does.
+#
+# On Windows it runs in Git Bash, and the builds are -setup.exe files. The old
+# one is installed into a temporary folder and uninstalled at the end. Windows
+# knows Tangle by one name wherever it is, so on a machine that has Tangle
+# installed this does nothing. `broken` and `by-hand` have no meaning there.
 set -euo pipefail
 
 die() {
@@ -47,8 +55,7 @@ die() {
 # ---- what is different on each system -------------------------------------
 #
 # The cases further down only use these. Those for Linux come first, and a Mac
-# has its own instead of some of them. For Windows, add a branch to `system` and
-# a version of each function:
+# has its own instead of some of them, and so has Windows:
 #
 #   screen         gets a screen to draw on, if one is needed
 #   version_of     prints the version of a build that is not installed
@@ -59,13 +66,24 @@ die() {
 #   close_window   closes the window as a person would
 #   put_by_hand    puts the build $1 in the place of $app, as a person would
 #   nothing_held   succeeds once nothing of the version before is in use
+#   switch_done    waits for the end of a switch that outlives Tangle
+#   beside         prints what is beside the program that should not be
+#   later_launch   clears up what could not be deleted at the first frame
+#   stop_now       kills the processes with the given ids
 #   stop_openers   stops what waits to open $app again
 #   let_go         undoes what deleting $work does not
+#   whole          prints the one name of a folder that everything agrees on
+#   tell_more      prints what else can explain a failure
+
+# How much longer than on Linux to wait for something to be logged.
+pace=1
+python=python3
 
 system() {
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) echo linux-x86_64 ;;
     Darwin-arm64) echo macos-arm64 ;;
+    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) echo windows-x64 ;;
     *) die "This test does not know $(uname -s) on $(uname -m) yet." ;;
   esac
 }
@@ -123,7 +141,7 @@ ours() {
 }
 
 close_window() {
-  python3 -I - "$display" <<'PY'
+  "$python" -I - "$display" <<'PY'
 import ctypes as C, sys
 
 X = C.CDLL("libX11.so.6")
@@ -168,10 +186,17 @@ put_by_hand() {
   mv "$app.copy" "$app"
 }
 
+switch_done() { :; }
+beside() { ls -A "$(dirname "$app")" | grep -vxF "$(basename "$app")" || true; }
+later_launch() { false; }
+stop_now() { kill -9 "$@"; }
 stop_openers() { :; }
 let_go() { :; }
+whole() { echo "$1"; }
+tell_more() { :; }
 
 on_a_mac() { [ "$(uname -s)" = Darwin ]; }
+on_windows() { case "$(uname -s)" in MINGW* | MSYS*) true ;; *) false ;; esac; }
 
 if on_a_mac; then
   # Everything here has a space in its name, as it has for people.
@@ -258,7 +283,11 @@ JS
   # time to start, so that it can be stopped too.
   stop_openers() {
     [ -n "$app" ] || return 0
-    pkill -9 -f -- "/usr/bin/open -n .*$app\$" || true
+    local pattern
+    # A folder can have a dot or a bracket in its name, and those mean something
+    # in a pattern.
+    pattern="$(printf %s "$app" | sed 's/[][\.*^$(){}+?|]/\\&/g')"
+    pkill -9 -f -- "/usr/bin/open -n .*$pattern\$" || true
     sleep 1
   }
 
@@ -270,6 +299,151 @@ JS
     for image in "$data/updates/mount" "$work"/builds/*/image; do
       [ ! -d "$image" ] || hdiutil detach -force "$image" > /dev/null 2>&1 || true
     done
+  }
+fi
+
+if on_windows; then
+  pace=3
+  "$python" -c "" 2> /dev/null || python=python
+
+  # Windows gives long names a short one as well, and the temporary folder often
+  # comes by it. With `C:/` in front, no program is told anything else.
+  whole() { cygpath -ml "$1"; }
+
+  # The way Windows writes a path.
+  backslashes() { printf %s "${1//\//\\}"; }
+
+  # Git Bash would take a switch like /DIR=... for one of its own paths.
+  as_written() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" "$@"; }
+
+  # Everything that only Windows can tell. $1 says what is wanted.
+  windows() {
+    [ -e "$work/windows.ps1" ] || cat > "$work/windows.ps1" <<'PS'
+param([string]$What, [string]$Of, [string]$App)
+$ErrorActionPreference = 'Stop'
+
+# The same as AppId in packaging/windows/installer.iss.
+$key = 'Microsoft\Windows\CurrentVersion\Uninstall\{463EE218-BBFE-4E34-9A84-A0106906286A}_is1'
+$tangles = @(Get-Process -Name tangle -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $App })
+
+switch ($What) {
+  # What it says in the properties of the file $Of.
+  'version' { (Get-Item -LiteralPath $Of).VersionInfo.ProductVersion.Trim() }
+  # The versions that Windows lists as installed, for this person or for all.
+  'registered' {
+    foreach ($root in 'HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node') {
+      if (Test-Path -LiteralPath "$root\$key") { (Get-ItemProperty -LiteralPath "$root\$key").DisplayVersion }
+    }
+  }
+  # Chromium's processes are tangle.exe too.
+  'ours' { $tangles | ForEach-Object { $_.Id } }
+  # An installer and what it unpacks itself into, both told to fill this folder.
+  'installers' {
+    $folder = ('/DIR=' + [IO.Path]::GetDirectoryName($App)).ToLower()
+    Get-CimInstance Win32_Process |
+      Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($folder) } |
+      ForEach-Object { $_.ProcessId }
+  }
+  # What a click on the close button comes down to.
+  'close' {
+    $open = @($tangles | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($open.Count -eq 0) { exit 1 }
+    $open | ForEach-Object { $null = $_.CloseMainWindow() }
+  }
+  'stop' { Stop-Process -Force -ErrorAction SilentlyContinue -Id $Of.Split(' ') }
+  'processes' {
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'tangle|setup|unins|\.tmp$' } |
+      ForEach-Object { "$($_.ProcessId) from $($_.ParentProcessId): $($_.CommandLine)" }
+  }
+  default { throw "What is $What?" }
+}
+exit 0
+PS
+    as_written powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(backslashes "$work/windows.ps1")" \
+      "$1" "${2:--}" "$(backslashes "${app:--}")" | tr -d '\r'
+  }
+
+  screen() { :; }
+
+  isolated() { env "$@"; }
+
+  # An installer can't be asked. It has the version among its properties.
+  version_of() { windows version "$(backslashes "$1")"; }
+
+  install_old() {
+    local there
+    # Its installer would take that one for the one to update, and the end of this
+    # test would uninstall it.
+    there="$(windows registered)" || die "Windows does not say whether Tangle Browser is installed."
+    [ -z "$there" ] || die "Tangle Browser $there is installed on this machine, and this test would replace it."
+    mkdir -p "$work/apps"
+    app="$work/apps/Tangle Browser/tangle.exe"
+    as_written "$old" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(backslashes "$(dirname "$app")")" ||
+      die "$old does not install."
+  }
+
+  # The program was replaced, and the installer got to its end.
+  installed() {
+    local version
+    version="$(version_of "$1")"
+    [ "$(windows version "$(backslashes "$app")")" = "$version" ] && [ "$(windows registered)" = "$version" ]
+  }
+
+  launch() {
+    isolated TANGLE_HOME="$(backslashes "$data")" TANGLE_UPDATE_URL="$url" \
+      TANGLE_UPDATE_RESTART="${restart:-}" "$app" "$@" >> "$work/out.txt" 2>&1 &
+    launched=$!
+  }
+
+  ours() { [ -z "$app" ] || windows ours; }
+  close_window() { until_true 10 windows close || die "There is no window of Tangle to close."; }
+  put_by_hand() { die "Windows does not let a program be replaced while it is open."; }
+
+  none_installing() { [ -z "$(windows installers)" ]; }
+  nothing_held() { until_true 15 none_installing; }
+  switch_done() { until_true 120 none_installing || die "The installer does not end."; }
+
+  # Besides what was installed, which is Chromium's business.
+  beside() { ls -A "$(dirname "$app")" | grep -E '^(is-.*\.tmp|\.tangle.*|.*\.before-update)$' || true; }
+
+  # The installer that opened the new version can still have been running at its
+  # first frame.
+  later_launch() {
+    echo "The installer was still there at the first frame. It has to go at the next launch."
+    close_window
+    expect_closed
+    launch
+    until_true 40 updates_empty
+  }
+
+  stop_now() { windows stop "$*"; }
+
+  stop_openers() {
+    local all
+    [ -n "$app" ] || return 0
+    all="$(windows installers)"
+    [ -z "$all" ] || stop_now $all
+  }
+
+  uninstalled() { [ ! -e "$app" ] && [ -z "$(windows registered)" ]; }
+
+  # The uninstaller goes on in a copy of itself after it has ended.
+  let_go() {
+    local uninstaller
+    [ -n "$app" ] || return 0
+    uninstaller="$(dirname "$app")/unins000.exe"
+    [ ! -e "$uninstaller" ] || as_written "$uninstaller" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || true
+    if ! until_true 60 uninstalled; then
+      echo "Tangle Browser was not uninstalled from $(dirname "$app")." >&2
+      result=1
+    fi
+    # A moment after a program has ended, its files can still be held.
+    until_true 10 rm -rf "$work/apps" "$data" 2> /dev/null || true
+  }
+
+  tell_more() {
+    echo "--- what runs" >&2
+    windows processes >&2 || true
   }
 fi
 
@@ -290,7 +464,7 @@ logged() { log | grep -qF -- "$1"; }
 times_logged() { log | grep -cF -- "$1" || true; }
 
 # Waits for Tangle to write that it got somewhere.
-expect() { until_true "${2:-40}" logged "$1" || die "Not in the log: $1"; }
+expect() { until_true "$((${2:-40} * pace))" logged "$1" || die "Not in the log: $1"; }
 none_open() { [ -z "$(ours)" ]; }
 expect_closed() { until_true 30 none_open || die "Tangle did not close."; }
 
@@ -315,7 +489,7 @@ JSON
 
 # The cards of the board as it was saved, one to a line, and its links.
 cards() {
-  python3 -I - "$data/boards/1.json" <<'PY'
+  "$python" -I - "$data/boards/1.json" <<'PY'
 import json, sys
 board = json.load(open(sys.argv[1]))
 for n in board["nodes"]:
@@ -338,7 +512,7 @@ with open(sys.argv[2] + ".new", "w") as port:
 os.rename(sys.argv[2] + ".new", sys.argv[2])
 server.serve_forever()
 PY
-  python3 -I "$work/server.py" "$work/www" "$work/port" > "$work/asked.txt" 2>&1 &
+  "$python" -I "$work/server.py" "$work/www" "$work/port" > "$work/asked.txt" 2>&1 &
   helpers+=($!)
   until_true 10 test -s "$work/port" || die "The server did not start: $(cat "$work/asked.txt")"
   url="http://127.0.0.1:$(cat "$work/port")"
@@ -352,7 +526,7 @@ publish() {
   list="$work/www/latest/download/update.json"
   mkdir -p "$work/www/download/v$version" "$(dirname "$list")"
   cp "$build" "$work/www/download/v$version/$name"
-  python3 -I - "$build" "$version" "$name" "$(system)" > "$list" <<'PY'
+  "$python" -I - "$build" "$version" "$name" "$(system)" > "$list" <<'PY'
 import hashlib, json, os, sys
 build, version, name, system = sys.argv[1:]
 with open(build, "rb") as file:
@@ -374,10 +548,10 @@ expect_installed() { installed "$1" || die "The installed file is not $1."; }
 updates_empty() { [ "$(ls -A "$data/updates" | tr '\n' ' ')" = "log.txt record.json " ]; }
 
 expect_clean() {
-  local beside
-  until_true 10 updates_empty || die "Left in updates/: $(ls -A "$data/updates")"
-  beside="$(ls -A "$(dirname "$app")")"
-  [ "$beside" = "$(basename "$app")" ] || die "Left beside the program: $beside"
+  local left
+  until_true 10 updates_empty || later_launch || die "Left in updates/: $(ls -A "$data/updates")"
+  left="$(beside)"
+  [ -z "$left" ] || die "Left beside the program: $left"
   nothing_held || die "The version before is still in use."
 }
 
@@ -394,7 +568,7 @@ $(cards)"
 kill_all() {
   local all
   all="$(ours)"
-  [ -z "$all" ] || kill -9 $all 2> /dev/null || true
+  [ -z "$all" ] || stop_now $all 2> /dev/null || true
 }
 
 finish() {
@@ -402,7 +576,7 @@ finish() {
   trap - EXIT
   # First, or it would open Tangle again as soon as that is gone.
   stop_openers || true
-  kill_all
+  kill_all || true
   until_true 10 none_open || true
   [ "${#helpers[@]}" = 0 ] || kill "${helpers[@]}" 2> /dev/null || true
   if [ "$result" != 0 ]; then
@@ -412,11 +586,12 @@ finish() {
     tail -n 40 "$work/out.txt" >&2 2> /dev/null || true
     echo "--- Chromium's log" >&2
     tail -n 20 "$data/cef.log" >&2 2> /dev/null || true
+    tell_more
   fi
   wait 2> /dev/null || true
   # Again, right before its folder goes.
-  kill_all
-  let_go
+  kill_all || true
+  let_go || true
   rm -rf "$work"
   exit "$result"
 }
@@ -440,6 +615,7 @@ case_quit() {
   close_window
   expect_closed
   expect "switched to $published"
+  switch_done
   expect_installed "$new"
   sleep 2
   none_open || die "It opened again without being asked to."
@@ -480,6 +656,7 @@ case_second() {
 }
 
 case_by-hand() {
+  ! on_windows || die "This case is not for Windows, which lets nobody replace a program that is open."
   publish "$new"
   launch
   expect "$published is ready"
@@ -495,6 +672,7 @@ case_by-hand() {
 }
 
 case_broken() {
+  ! on_windows || die "This case is not for Windows, where the old version does not come back."
   local first
   first="$(version_of "$old")"
   [ -n "${UPDATE_TEST_BROKEN:-}" ] || die "This case needs UPDATE_TEST_BROKEN."
@@ -542,10 +720,34 @@ case_cmd-q() {
   expect_same_board
 }
 
+# Tangle holds its files while it runs, and the installer needs them.
+case_in-between() {
+  on_windows || die "This case is for Windows only. Elsewhere nothing goes on after Tangle has ended."
+  local first
+  first="$(version_of "$old")"
+  publish "$new"
+  launch
+  expect "$published is ready"
+  close_window
+  # The installer is there by then, and takes a few seconds.
+  expect "switched to $published"
+  launch "$url/given.html"
+  wait "$launched" || die "The one started in between failed."
+  logged "at launch of $first: an update is being installed" || die "The one started in between did not leave it to the installer."
+  expect "first frame of $published"
+  switch_done
+  expect_installed "$new"
+  [ "$(times_logged "at launch of $published: opening")" = 1 ] || die "The new version did not open once."
+  expect_clean
+  close_window
+  expect_closed
+  [ "$(cards | grep -cF "$url/given.html")" = 1 ] || die "The address did not open once: $(cards)"
+}
+
 back_twice() { [ "$(times_logged "first frame of $1")" = 2 ]; }
 
 main() {
-  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand|cmd-q]"
+  [ $# -ge 2 ] || die "Usage: packaging/update-test.sh <old> <new> [restart|quit|killed|second|broken|by-hand|cmd-q|in-between]"
   old="$(realpath "$1")"
   new="$(realpath "$2")"
   local name="${3:-restart}"
@@ -555,7 +757,7 @@ main() {
   system > /dev/null
 
   # Without links in it: a Mac's has one, and `ps` shows where it leads.
-  work="$(cd "$(mktemp -d)" && pwd -P)"
+  work="$(whole "$(cd "$(mktemp -d)" && pwd -P)")"
   data="$work/data"
   helpers=()
   app=""

@@ -409,7 +409,7 @@ impl Updater {
         } else if install::stuck(&self.install).is_some() {
             Some("not switching, this copy can't be replaced")
         } else {
-            None
+            program.not_now()
         };
         if let Some(why) = not_now {
             return log(why);
@@ -430,7 +430,10 @@ impl Updater {
         let started = Instant::now();
         let version = &waiting.release.version;
         log(&match switch::switch(&self.dir, &mut state.record, &waiting, program) {
-            Ok(()) => format!("switched to {version} in {} ms", started.elapsed().as_millis()),
+            Ok(()) => {
+                let done = if program.by_installer() { ", as soon as the installer is done" } else { "" };
+                format!("switched to {version} in {} ms{done}", started.elapsed().as_millis())
+            }
             Err(why) => format!("could not switch to {version}: {why}"),
         });
     }
@@ -500,6 +503,17 @@ fn remove_parts(dir: &Path) {
 fn clear(dir: &Path) {
     remove_where(dir, |path| {
         !path.ends_with("record.json") && !path.ends_with("log.txt") && !handover::is_left(path)
+    });
+}
+
+/// Deletes what is left of an update that is over, for a launch that finds
+/// nothing under way. What `record` still names stays.
+pub(super) fn clear_leftovers(dir: &Path, record: &Record) {
+    remove_where(dir, |path| {
+        let kept = ["record.json", "log.txt"].iter().any(|name| path.ends_with(name));
+        let waiting = record.waiting.as_ref().is_some_and(|waiting| waiting.file.file_name() == path.file_name());
+        let unfinished = record.partial && path.extension().is_some_and(|e| e == "part");
+        !kept && !waiting && !unfinished && !handover::is_left(path)
     });
 }
 

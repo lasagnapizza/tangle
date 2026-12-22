@@ -9,15 +9,17 @@
 use super::install::{self, Install};
 use super::manifest::Version;
 use super::record::{Launch, Record, Waiting, log_in};
-use super::updater::remove;
+use super::updater::{clear_leftovers, remove};
+#[cfg(windows)]
+use super::installer;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 use super::bundle::{self, Marks, RealDisk, Tools};
 #[cfg(target_os = "linux")]
 use std::io::Read;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{
-    cell::Cell,
     fs,
     os::unix::fs::MetadataExt,
     process::{Child, Command},
@@ -34,6 +36,16 @@ pub trait Program {
     /// installed copy is as it was. It does when `version` has not been asked, or
     /// was not the running one, or the file is another by now.
     fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String>;
+    /// Whether an installer does the replacing, once this process has ended. It
+    /// keeps nothing of the old version, and opens Tangle itself.
+    fn by_installer(&self) -> bool {
+        false
+    }
+    /// Why nothing may be replaced at this moment, if anything is in the way.
+    /// Asked before a try is counted.
+    fn not_now(&self) -> Option<&'static str> {
+        None
+    }
     /// Lets go of what a check that was cut short left behind in `dir` and that
     /// can't just be deleted: a mounted disk image, on a Mac. True when it did.
     fn let_go(&self, dir: &Path) -> bool {
@@ -46,6 +58,9 @@ pub trait Program {
 pub struct Installed<'a> {
     install: &'a Install,
     running: Version,
+    /// Whether to open Tangle again once this process is done. An installer that
+    /// was started does it itself, so then this is false.
+    pub restart: Cell<bool>,
     /// The file that said it is the running version.
     #[cfg(target_os = "linux")]
     ours: Cell<Option<Stamp>>,
@@ -61,6 +76,7 @@ impl Installed<'_> {
         Installed {
             install,
             running,
+            restart: Cell::new(false),
             #[cfg(target_os = "linux")]
             ours: Cell::new(None),
             #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
@@ -111,10 +127,39 @@ impl Program for Installed<'_> {
                 let ours = self.our_bundle.get().ok_or(UNKNOWN)?;
                 bundle::replace(app, ours, new, keep_old, &RealDisk, &self.tools)
             }
+            #[cfg(windows)]
+            Install::Windows(folder) => {
+                let updates = super::record::dir();
+                let started = installer::start(new, folder, &updates, self.restart.get());
+                if started.is_ok() {
+                    self.restart.set(false);
+                } else if installer::was_asked(&updates) {
+                    // A launch that saw it at work has left it to open Tangle.
+                    self.restart.set(true);
+                }
+                started
+            }
             _ => {
                 let _ = (new, keep_old);
-                Err("not on this system yet".into())
+                Err("not on this system".into())
             }
+        }
+    }
+
+    fn by_installer(&self) -> bool {
+        matches!(self.install, Install::Windows(_))
+    }
+
+    #[cfg(windows)]
+    fn not_now(&self) -> Option<&'static str> {
+        if installer::shutting_down() {
+            Some("not switching, Windows is shutting down")
+        } else if installer::at_work() {
+            // Of a copy with another data folder. Two at once would write over
+            // each other.
+            Some("not switching, another update is being installed")
+        } else {
+            None
         }
     }
 
@@ -178,7 +223,9 @@ pub fn open_again(install: &Install) -> Result<(), String> {
         Install::AppImage(file) => start_alone(from_outside(file)),
         #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
         Install::Mac(app) => start_alone(bundle::opener(&install::real(app))),
-        _ => Err("not on this system yet".into()),
+        #[cfg(windows)]
+        Install::Windows(folder) => installer::open(folder),
+        _ => Err("not on this system".into()),
     }
 }
 
@@ -207,8 +254,7 @@ pub fn tidy(install: &Install) {
 /// record first: a new version that doesn't start can only be undone by a
 /// record from before it.
 pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, program: &dyn Program) -> Result<(), String> {
-    // The Windows installer replaces the program itself and keeps nothing.
-    let old = cfg!(not(windows)).then(|| dir.join("old"));
+    let old = (!program.by_installer()).then(|| dir.join("old"));
     if let Some(attempt) = &mut record.attempt {
         attempt.old = old.clone();
     }
@@ -233,9 +279,19 @@ pub fn settle(
     let log = |line: &str| log_in(dir, &format!("at launch of {running}: {line}"));
     let mut record = Record::load(dir);
     let before = record.clone();
+    // This version is still here, so the installer that was to replace it failed.
+    // It may have opened this one. Starting it again at once could make three
+    // failures of one, with no window in between, so that waits for the next time.
+    let failed = record.attempt.as_ref().filter(|attempt| {
+        let newer = attempt.version.parse::<Version>().is_ok_and(|version| version > running);
+        program.by_installer() && newer && attempt.program == install.program()
+    });
+    let failed = failed.map(|attempt| attempt.version.clone());
+    let not_now = record.waiting.as_ref().and_then(|_| program.not_now());
     // Kept out of sight where nothing can be replaced, or its tries would be
     // used up on a folder that may be opened again tomorrow.
-    let held = record.waiting.take_if(|_| install::stuck(install).is_some());
+    let held =
+        record.waiting.take_if(|_| failed.is_some() || not_now.is_some() || install::stuck(install).is_some());
     let launch = record.launch(running, &install.program(), enabled, true);
     if enabled && launch == Launch::Open && record.waiting.is_none() {
         record.waiting = held;
@@ -279,10 +335,21 @@ pub fn settle(
         {
             remove(&waiting.file);
         }
+        // The installer was still running when the version it installed drew its
+        // first frame, and a program that runs can't be deleted.
+        if program.by_installer() && record.attempt.is_none() {
+            clear_leftovers(dir, &record);
+        }
     }
 
     if program.let_go(dir) {
         log("let go of a disk image that was left");
+    }
+    if let Some(version) = failed {
+        log(&format!("switching to {version} did not work"));
+    }
+    if let Some(why) = not_now {
+        log(why);
     }
 
     let (what, swapped) = match launch {
@@ -499,6 +566,7 @@ fn close_the_rest() {
 mod tests {
     use super::*;
     use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING};
+    use crate::update::Status;
     use crate::update::record::{Attempt, Record};
     use crate::update::updater::Updater;
     use std::cell::Cell;
@@ -608,13 +676,17 @@ mod tests {
         version: Result<Version, String>,
         asked: Cell<u32>,
         replace: Box<Swap<'a>>,
+        /// As on Windows.
+        by_installer: bool,
+        not_now: Option<&'static str>,
     }
 
     type Swap<'a> = dyn Fn(&Path, Option<&Path>) -> Result<(), String> + 'a;
 
     impl<'a> Fake<'a> {
         fn new(replace: impl Fn(&Path, Option<&Path>) -> Result<(), String> + 'a) -> Fake<'a> {
-            Fake { version: Ok(RUNNING), asked: Cell::new(0), replace: Box::new(replace) }
+            let replace = Box::new(replace);
+            Fake { version: Ok(RUNNING), asked: Cell::new(0), replace, by_installer: false, not_now: None }
         }
     }
 
@@ -626,6 +698,14 @@ mod tests {
 
         fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
             (self.replace)(new, keep_old)
+        }
+
+        fn by_installer(&self) -> bool {
+            self.by_installer
+        }
+
+        fn not_now(&self) -> Option<&'static str> {
+            self.not_now
         }
     }
 
@@ -1083,6 +1163,105 @@ mod tests {
         apps.folder.updater().switch(&program);
         assert_eq!(count.get(), 1);
         assert!(apps.folder.log().contains("no room"), "{}", apps.folder.log());
+    }
+
+    // On Windows an installer does it, after this process has ended.
+
+    /// Counts the installers that were started. What they do is up to the test.
+    fn installer(started: &Cell<u32>) -> Fake<'_> {
+        let replace = |_: &Path, keep: Option<&Path>| {
+            assert_eq!(keep, None);
+            started.set(started.get() + 1);
+            Ok(())
+        };
+        Fake { by_installer: true, ..Fake::new(replace) }
+    }
+
+    /// The old version is there again after each of them.
+    #[test]
+    fn an_installer_that_fails_is_tried_three_times() {
+        let apps = Apps::holding_old("installer-fails");
+        let updates = apps.folder.updates();
+        apps.waits();
+        let started = Cell::new(0);
+        let program = installer(&started);
+        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {});
+        for tries in 1..=3 {
+            // On quitting, or at a launch when nobody got to quit.
+            if tries == 2 {
+                assert!(launch());
+            } else {
+                apps.folder.updater().switch(&program);
+            }
+            assert_eq!(started.get(), tries);
+            let saved = apps.folder.saved();
+            assert_eq!(saved.tries.get("2.3.0"), Some(&(tries as u8)));
+            assert_eq!(saved.attempt, Some(Attempt { old: None, ..apps.attempt(NEWER, 0) }));
+
+            // Opened after it, this one stays open: one failure is not to become
+            // three in a row without a window.
+            assert!(!launch(), "{}", apps.folder.log());
+            assert_eq!((started.get(), apps.folder.saved().attempt), (tries, None));
+            assert!(updates.join("2.3.0").exists());
+        }
+        assert_eq!(apps.folder.updater().status(), Status::GaveUp(NEWER));
+        apps.folder.updater().switch(&program);
+        assert!(!launch());
+        assert_eq!(started.get(), 3);
+    }
+
+    #[test]
+    fn an_installed_version_that_never_draws_goes_nowhere() {
+        let apps = Apps::holding_old("installed-broken");
+        let updates = apps.folder.updates();
+        apps.waits();
+        let started = Cell::new(0);
+        apps.folder.updater().switch(&installer(&started));
+        let program = Fake { version: Ok(NEWER), ..installer(&started) };
+        for _ in 0..6 {
+            assert!(!settle(&updates, &apps.install(), NEWER, true, &program, &|_| {}));
+        }
+        assert_eq!(started.get(), 1);
+        assert!(!apps.folder.log().contains("back"), "{}", apps.folder.log());
+    }
+
+    /// Windows is shutting down, or somebody else's installer is at work.
+    #[test]
+    fn a_bad_moment_is_not_a_try() {
+        let apps = Apps::holding_old("bad-moment");
+        apps.waits();
+        let started = Cell::new(0);
+        let program = Fake { not_now: Some("not switching, a bad moment"), ..installer(&started) };
+        apps.folder.updater().switch(&program);
+        assert!(!settle(&apps.folder.updates(), &apps.install(), RUNNING, true, &program, &|_| {}));
+        assert_eq!(started.get(), 0);
+        let saved = apps.folder.saved();
+        assert_eq!((saved.tries.len(), saved.attempt), (0, None));
+        assert_eq!(saved.waiting.unwrap().release.version, "2.3.0");
+        assert_eq!(apps.folder.log().matches("a bad moment").count(), 2, "{}", apps.folder.log());
+    }
+
+    /// It opened the new version and was still running at its first frame, so it
+    /// could not be deleted then.
+    #[test]
+    fn an_installer_that_was_left_goes_at_a_later_launch() {
+        let apps = Apps::holding_old("installer-left");
+        let updates = apps.folder.updates();
+        let started = Cell::new(0);
+        let program = installer(&started);
+        let launch = || settle(&updates, &apps.install(), RUNNING, true, &program, &|_| {});
+        apps.folder.put("2.2.0-setup.exe");
+        // Half of the next one is still of use.
+        apps.folder.put("2.3.0-setup.exe.part");
+        Record { partial: true, ..Record::default() }.save(&updates).unwrap();
+        assert!(!launch());
+        assert_eq!(apps.folder.names(), ["2.3.0-setup.exe.part", "log.txt", "record.json"]);
+
+        apps.folder.put("2.2.0-setup.exe");
+        apps.waits();
+        Record { attempt: Some(apps.attempt(NEWER, 0)), ..apps.folder.saved() }.save(&updates).unwrap();
+        assert!(!launch());
+        assert!(updates.join("2.3.0").exists() && !updates.join("2.2.0-setup.exe").exists());
     }
 
     // Opening.

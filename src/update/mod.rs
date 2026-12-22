@@ -12,6 +12,7 @@ mod check;
 pub mod fetch;
 mod handover;
 pub mod install;
+mod installer;
 pub mod manifest;
 pub mod record;
 mod switch;
@@ -92,6 +93,20 @@ pub fn at_launch(args: &[String]) -> bool {
             record::log(&format!("at launch of {running}: {line}"));
         }
     };
+    let asked = || {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        Asked { args: args.to_vec(), cwd, at: now_secs() }
+    };
+    // Ends before it is in the way of the installer. For a launch that is not,
+    // looking for one is a single question to the system.
+    let left_to_the_installer = || {
+        !by_hand
+            && installer::at_work()
+            && installer::leave_it_to(&record::dir(), asked(), &installer::at_work, &log)
+    };
+    if left_to_the_installer() {
+        return true;
+    }
     let (ours, late) = match handover::take(&lock_file(), PATIENCE) {
         Ok(Place::Ours(ours)) => (Some(ours), false),
         Ok(Place::Late(ours)) => (ours, true),
@@ -104,6 +119,11 @@ pub fn at_launch(args: &[String]) -> bool {
             return false;
         }
     };
+    // Again: a Tangle that quits starts the installer before it lets go of the
+    // lock, and this one may have looked before that and got the lock after it.
+    if left_to_the_installer() {
+        return true;
+    }
     let closing = |on| {
         if let Some(ours) = &ours {
             ours.say(if on { Word::Closing } else { Word::Opening });
@@ -115,6 +135,8 @@ pub fn at_launch(args: &[String]) -> bool {
         return false;
     }
 
+    let program = Installed::new(&install, running);
+    program.restart.set(true);
     let gone = if late {
         // This is the version from before a switch, if there was one. Opening it
         // now would put it beside the new one, so whatever is installed opens.
@@ -122,7 +144,6 @@ pub fn at_launch(args: &[String]) -> bool {
         log("waited for a Tangle that was closing");
         true
     } else {
-        let program = Installed::new(&install, running);
         let enabled = store::load_state().updates;
         switch::settle(&record::dir(), &install, running, enabled, &program, &closing)
     };
@@ -131,12 +152,14 @@ pub fn at_launch(args: &[String]) -> bool {
         return false;
     }
 
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let asked = Asked { args: args.to_vec(), cwd, at: now_secs() };
-    if let Err(error) = handover::leave(&record::dir(), asked) {
+    if let Err(error) = handover::leave(&record::dir(), asked()) {
         log(&format!("could not pass on what to open: {error}"));
     }
     drop(ours);
+    if !program.restart.get() {
+        log("the installer opens Tangle when it is done");
+        return true;
+    }
     match switch::open_again(&install) {
         Ok(()) => {
             log("opened what is installed now");
@@ -259,20 +282,28 @@ pub fn stop() {
 /// would find nothing to do.
 pub fn on_quit() {
     let install = install::which(&Surroundings::now());
+    let running = Version::running();
+    let program = Installed::new(&install, running);
+    let asked = RESTART.swap(false, Ordering::Relaxed);
+    program.restart.set(asked);
     if let Some(updater) = UPDATER.get() {
-        updater.switch(&Installed::new(&install, Version::running()));
+        updater.switch(&program);
     }
     if cfg!(not(target_os = "macos")) {
         drop(lock().take());
     }
     // Whatever became of the switch: the person asked for a Tangle.
-    if RESTART.swap(false, Ordering::Relaxed) {
-        let running = Version::running();
-        record::log(&match switch::open_again(&install) {
-            Ok(()) => format!("on quitting {running}: opened Tangle again"),
-            Err(error) => format!("on quitting {running}: could not open Tangle again: {error}"),
-        });
-    }
+    let what = if program.restart.get() {
+        match switch::open_again(&install) {
+            Ok(()) => "opened Tangle again".to_string(),
+            Err(error) => format!("could not open Tangle again: {error}"),
+        }
+    } else if asked {
+        "the installer opens Tangle when it is done".into()
+    } else {
+        return;
+    };
+    record::log(&format!("on quitting {running}: {what}"));
 }
 
 #[cfg(test)]

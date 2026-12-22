@@ -17,7 +17,12 @@ const OPENING: Duration = Duration::from_secs(5);
 const FRESH: u64 = 5 * 60;
 
 /// `running.lock`, held for as long as this value lives.
-pub struct Lock(File);
+pub struct Lock {
+    held: File,
+    /// What the word is written into, where that is another file: Windows lets
+    /// nobody read what somebody else has locked.
+    word: Option<File>,
+}
 
 /// What the holder of the lock writes into it, for those started meanwhile.
 #[derive(Clone, Copy)]
@@ -46,8 +51,9 @@ impl Lock {
     pub fn say(&self, word: Word) {
         // Without the word, others take this one for an open Tangle, some at
         // once and some after a while.
-        let _ = (&self.0).rewind();
-        let _ = (&self.0).write_all(word.text().as_bytes());
+        let mut file = self.word.as_ref().unwrap_or(&self.held);
+        let _ = file.rewind();
+        let _ = file.write_all(word.text().as_bytes());
     }
 }
 
@@ -66,11 +72,17 @@ pub enum Place {
 /// can pass this launch on to it. One that is closing is waited for, but not for
 /// longer than `patience`. An error is a folder that can't be locked.
 pub fn take(file: &Path, patience: Duration) -> std::io::Result<Place> {
-    let lock = Lock(File::options().create(true).truncate(false).read(true).write(true).open(file)?);
+    take_on(file, patience, cfg!(windows))
+}
+
+fn take_on(file: &Path, patience: Duration, windows: bool) -> std::io::Result<Place> {
+    let open = |file: &Path| File::options().create(true).truncate(false).read(true).write(true).open(file);
+    let word_file = if windows { file.with_extension("word") } else { file.to_path_buf() };
+    let lock = Lock { held: open(file)?, word: if windows { Some(open(&word_file)?) } else { None } };
     let started = Instant::now();
     let mut late = false;
     loop {
-        match lock.0.try_lock() {
+        match lock.held.try_lock() {
             // The word stays: this one won't stay open either, and others that
             // wait must not take it for one that does.
             Ok(()) if late => return Ok(Place::Late(Some(lock))),
@@ -81,11 +93,13 @@ pub fn take(file: &Path, patience: Duration) -> std::io::Result<Place> {
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(error)) => return Err(error),
         }
-        // Windows lets nobody else read a locked file, so there it never waits.
-        let word = std::fs::read(file).unwrap_or_else(|_| Word::Open.text().into());
+        let word = std::fs::read(&word_file).unwrap_or_else(|_| Word::Open.text().into());
         let is = |other: Word| word == other.text().as_bytes();
         let limit = if is(Word::Closing) {
-            late = true;
+            // On Windows the installer replaces nothing before every Tangle has
+            // ended. What this process was started from is still what is installed,
+            // and it opens like any other launch.
+            late = !windows;
             patience
         } else if late {
             return Ok(Place::Late(None));
@@ -190,7 +204,8 @@ mod tests {
         lock(&file);
     }
 
-    /// Windows lets nobody else read a file that is locked.
+    /// Not on Windows, as the next few: nobody comes late there. What does hold
+    /// there is tried further down, on every system.
     #[cfg(unix)]
     #[test]
     fn one_that_is_closing_is_waited_for() {
@@ -309,17 +324,51 @@ mod tests {
         });
     }
 
+    /// Windows lets nobody read what another has locked, so the word has a file of
+    /// its own there. And the installer waits for every Tangle to end: a launch
+    /// that waited still is what is installed, and opens.
+    #[test]
+    fn on_windows_one_that_waited_opens_itself() {
+        let folder = Folder::new("windows-word");
+        let file = folder.updates().join("running.lock");
+        let first = loop {
+            if let Place::Ours(first) = take_on(&file, Duration::ZERO, true).unwrap() {
+                break first;
+            }
+        };
+        let word = || std::fs::read_to_string(folder.updates().join("running.word")).unwrap();
+        assert_eq!((word().as_str(), std::fs::metadata(&file).unwrap().len()), ("opening", 0));
+        first.say(Word::Closing);
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| take_on(&file, LONG, true).unwrap());
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!second.is_finished());
+            drop(first);
+            let Place::Ours(second) = second.join().unwrap() else { panic!("did not wait, or left") };
+            assert_eq!(word(), "opening");
+            // Another one was quicker: it is given the time to open.
+            second.say(Word::Closing);
+            let third = scope.spawn(|| take_on(&file, LONG, true).unwrap());
+            std::thread::sleep(Duration::from_millis(150));
+            second.say(Word::Opening);
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!third.is_finished());
+            second.say(Word::Open);
+            assert!(matches!(third.join().unwrap(), Place::Taken));
+        });
+    }
+
     #[test]
     fn a_word_left_by_a_dead_one_means_nothing() {
         let folder = Folder::new("dead-word");
         let file = folder.updates().join("running.lock");
-        std::fs::write(&file, "closing").unwrap();
+        let word = if cfg!(windows) { file.with_extension("word") } else { file.clone() };
+        std::fs::write(&word, "closing").unwrap();
         let ours = lock(&file);
-        #[cfg(unix)]
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "opening");
+        assert_eq!(std::fs::read_to_string(&word).unwrap(), "opening");
         ours.say(Word::Open);
         drop(ours);
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "open");
+        assert_eq!(std::fs::read_to_string(&word).unwrap().trim(), "open");
     }
 
     fn asked(args: &[&str], cwd: &str, at: u64) -> Asked {

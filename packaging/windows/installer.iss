@@ -44,7 +44,11 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\{#Folder}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: MakeWay
+
+[UninstallDelete]
+; What MakeWay moved aside and nobody has deleted since.
+Type: files; Name: "{app}\*.before-update"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\tangle.exe"
@@ -58,20 +62,49 @@ Filename: "{app}\tangle.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flag
 // /relaunch=1 to be opened again afterwards. None of what follows happens in
 // an install a person runs.
 
+const
+  // There for as long as this installer may be replacing files. A Tangle that
+  // is opened meanwhile looks for it, writes the file named by /wanted= and ends
+  // at once, or its own files would be in the way. src/update/installer.rs has
+  // the same name in it.
+  UpdateMutex = 'Local\TangleBrowserUpdate';
+
+var
+  AtWork: THandle;
+
+// Inno Setup's own CreateMutex can't be let go of before Setup ends.
+function CreateMutexW(Attributes: THandle; Owned: BOOL; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
 function Updating: Boolean;
 begin
   Result := ExpandConstant('{param:update|0}') = '1';
 end;
 
+// The first thing Setup does. The Tangle that started it has the mutex open, and
+// ends once it finds it owned: from then on this keeps it there. That Tangle
+// owns it for an instant whenever it looks.
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if not Updating then
+    exit;
+  AtWork := CreateMutexW(0, False, UpdateMutex);
+  if AtWork <> 0 then
+    WaitForSingleObject(AtWork, 5000);
+end;
+
 // Windows will not let a running program's files be opened for writing, so a
 // file that opens with nobody else let in is one no copy of Tangle is using.
 // A file that is not there holds nothing up.
-function IsFree(const Name: String): Boolean;
+function IsFree(const Path: String): Boolean;
 var
-  Path: String;
   Stream: TFileStream;
 begin
-  Path := ExpandConstant('{app}\') + Name;
   Result := not FileExists(Path);
   if Result then
     exit;
@@ -81,6 +114,50 @@ begin
     Result := True;
   except
     Result := False;
+  end;
+end;
+
+// Called before each file. A Tangle that is opened meanwhile is gone in a moment,
+// but Setup only waits 4 s for a file and then stops half way, which leaves a mix
+// of two versions. A file in use can't be replaced or deleted, but it can be
+// given another name.
+procedure MakeWay;
+var
+  Path: String;
+begin
+  if not Updating then
+    exit;
+  Path := ExpandConstant(CurrentFilename);
+  // A launch that ends at once has nothing open in the folders below, and
+  // ClearWay does not look there.
+  if (CompareText(ExtractFileDir(Path), ExpandConstant('{app}')) = 0) and not IsFree(Path) then
+  begin
+    DeleteFile(Path + '.before-update');
+    if RenameFile(Path, Path + '.before-update') then
+      Log('In use, and moved aside: ' + Path);
+  end;
+end;
+
+// Deletes what was moved aside, or moves it back if nothing came in its place.
+// False when some of it is still in use, and stays.
+function ClearWay: Boolean;
+var
+  Folder, Path: String;
+  Found: TFindRec;
+begin
+  Result := True;
+  Folder := ExpandConstant('{app}\');
+  if FindFirst(Folder + '*.before-update', Found) then
+  try
+    repeat
+      Path := Folder + ChangeFileExt(Found.Name, '');
+      if not FileExists(Path) then
+        RenameFile(Folder + Found.Name, Path)
+      else if not DeleteFile(Folder + Found.Name) then
+        Result := False;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
   end;
 end;
 
@@ -96,7 +173,7 @@ begin
     exit;
   // 120 waits of 250 ms make 30 s.
   Tries := 0;
-  while not (IsFree('tangle.exe') and IsFree('libcef.dll')) do
+  while not (IsFree(ExpandConstant('{app}\tangle.exe')) and IsFree(ExpandConstant('{app}\libcef.dll'))) do
   begin
     if Tries = 120 then
     begin
@@ -106,20 +183,45 @@ begin
     Sleep(250);
     Tries := Tries + 1;
   end;
+  ClearWay;
 end;
 
-// Tangle closed itself to be updated, so it comes back whether or not the
-// update worked.
+// Tangle comes back whether or not the update worked, if it closed itself to be
+// updated or if somebody has tried to open it since.
 procedure DeinitializeSetup;
 var
-  Code: Integer;
+  Wanted: String;
+  Open: Boolean;
+  Code, Tries: Integer;
 begin
-  if not Updating or (ExpandConstant('{param:relaunch|0}') <> '1') then
+  if not Updating then
     exit;
+  // One that still runs from a file that was moved aside is the old version. It
+  // has to find the mutex when it gets to looking, or it would open. 40 waits of
+  // 250 ms make 10 s, for a virus scanner that keeps it from getting there.
+  Tries := 0;
+  try
+    while not ClearWay and (Tries < 40) do
+    begin
+      Sleep(250);
+      Tries := Tries + 1;
+    end;
+  except
+    // Setup can end before it knows the folder, and then asking for it fails.
+    Log('Nothing was cleared up: ' + GetExceptionMessage);
+  end;
+  Wanted := ExpandConstant('{param:wanted|}');
+  Open := (ExpandConstant('{param:relaunch|0}') = '1') or FileExists(Wanted);
+  // Between that look and this, a launch can still have written the file. One
+  // that writes it later finds the mutex gone, and opens by itself.
+  if AtWork <> 0 then
+    CloseHandle(AtWork);
+  if not (Open or FileExists(Wanted)) then
+    exit;
+  DeleteFile(Wanted);
   try
     Exec(ExpandConstant('{app}\tangle.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
   except
-    // Setup can end before it knows the folder, and then asking for it fails.
     Log('Tangle was not started again: ' + GetExceptionMessage);
   end;
 end;

@@ -606,7 +606,8 @@ begin
     exit;
   DeleteFile(Wanted);
   try
-    Exec(AddBackslash(Folder) + 'tangle.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code);
+    if not Exec(AddBackslash(Folder) + 'tangle.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code) then
+      Log('Tangle was not started again: ' + SysErrorMessage(Code));
   except
     Log('Tangle was not started again: ' + GetExceptionMessage);
   end;

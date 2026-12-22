@@ -49,6 +49,13 @@ jobs:
           - { name: Windows, system: windows, runner: windows-2025 }
           # Apple Silicon.
           - { name: macOS, system: macos, runner: macos-15 }
+    # What each file has to hash to. All jobs of a run can write to the place the
+    # files are handed over in, but only this job can write these. One for each
+    # system, since three jobs can't fill the same one.
+    outputs:
+      linux: ${{ steps.hashes.outputs.linux }}
+      windows: ${{ steps.hashes.outputs.windows }}
+      macos: ${{ steps.hashes.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -293,6 +300,21 @@ jobs:
           path: dist/smoke.png
           if-no-files-found: ignore
           retention-days: 3
+
+      - name: Note what each download hashes to
+        id: hashes
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: |
+          # A Mac has the second and not the first.
+          sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1; }
+          cd dist
+          {
+            echo "${{ matrix.system }}<<END"
+            for file in *.AppImage *.tar.xz *.zip *-setup.exe *.dmg; do
+              if [ -f "$file" ]; then echo "$(sha256 "$file")  $file"; fi
+            done
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Keep the downloads
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
@@ -551,6 +573,29 @@ jobs:
           pattern: tangle-browser-*
           path: dist
           merge-multiple: true
+
+      # Before anything is signed. Exactly the files that were built, no more and
+      # no fewer, and nothing in them changed on the way here.
+      - name: Check that the downloads are the ones that were built
+        env:
+          LINUX: ${{ needs.build.outputs.linux }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+          MACOS: ${{ needs.build.outputs.macos }}
+        run: |
+          for system in LINUX WINDOWS MACOS; do
+            if [ -z "${!system}" ]; then
+              echo "::error::The $system build says nothing about its files."
+              exit 1
+            fi
+          done
+          built="$(printf '%s\n' "$LINUX" "$WINDOWS" "$MACOS" | sort)"
+          here="$(cd dist && find . -mindepth 1 ! -type d -printf '%P\0' | xargs -0 -r sha256sum -- | sort)"
+          if [ "$here" != "$built" ]; then
+            echo "::error::These are not the files that were built. < is what was built, > is what is here."
+            diff <(printf '%s\n' "$built") <(printf '%s\n' "$here") || true
+            exit 1
+          fi
+          printf '%s\n' "$here"
 
       - name: Install minisign
         run: |

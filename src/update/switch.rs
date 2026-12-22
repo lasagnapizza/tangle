@@ -321,7 +321,7 @@ pub fn settle(
     // used up on a folder that may be opened again tomorrow.
     let held =
         record.waiting.take_if(|_| failed.is_some() || not_now.is_some() || install::stuck(install).is_some());
-    let launch = record.launch(running, &install.program(), enabled, true);
+    let launch = record.launch(running, &install.program(), enabled);
     if enabled && launch == Launch::Open && record.waiting.is_none() {
         record.waiting = held;
     }

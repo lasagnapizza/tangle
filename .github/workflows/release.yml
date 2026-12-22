@@ -129,6 +129,19 @@ jobs:
       - name: Test
         run: cargo test --release
 
+      # Both are for the `update` job. With the first, the program would trust
+      # another key than the one in the repository, and with the second it would
+      # not start.
+      - name: Check that nothing meant for testing gets into a release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          for name in TANGLE_UPDATE_KEYS TANGLE_TEST_BROKEN; do
+            if [ -n "${!name+set}" ]; then
+              echo "::error::$name is set, and must not be in a release."
+              exit 1
+            fi
+          done
+
       - name: Build
         run: cargo build --release --bins
 
@@ -221,6 +234,30 @@ jobs:
           APPLE_APP_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: packaging/${{ matrix.system }}.sh
+
+      # Built in for good: a copy with another key in it could never be updated.
+      # The .zip, the installer, the .tar.xz and the .dmg are made from the
+      # program looked at here. The AppImage can be opened to look inside.
+      - name: Check that the packaged programs know the key
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          key="$(packaging/update-keys.sh first < packaging/update-keys.txt)"
+          case "${{ matrix.system }}" in
+            linux)
+              image="$(realpath dist/tangle-browser-linux-*.AppImage)"
+              (cd "$RUNNER_TEMP" && "$image" --appimage-extract usr/lib/tangle/tangle > /dev/null)
+              programs=(dist/tangle-browser-linux-*/tangle "$RUNNER_TEMP/squashfs-root/usr/lib/tangle/tangle")
+              ;;
+            windows) programs=(dist/tangle-browser-windows-*/tangle.exe) ;;
+            macos) programs=("dist/Tangle Browser.app/Contents/MacOS/Tangle Browser") ;;
+          esac
+          for program in "${programs[@]}"; do
+            if ! grep -qaF -- "$key" "$program"; then
+              echo "::error::$program does not have the first key of packaging/update-keys.txt in it."
+              exit 1
+            fi
+            echo "$program knows the key."
+          done
 
       - name: Throw the keychain away
         if: always() && steps.signing.outputs.available == 'true'

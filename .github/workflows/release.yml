@@ -252,7 +252,7 @@ jobs:
             macos) programs=("dist/Tangle Browser.app/Contents/MacOS/Tangle Browser") ;;
           esac
           for program in "${programs[@]}"; do
-            if ! grep -qaF -- "$key" "$program"; then
+            if ! LC_ALL=C grep -qaF -- "$key" "$program"; then
               echo "::error::$program does not have the first key of packaging/update-keys.txt in it."
               exit 1
             fi

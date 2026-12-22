@@ -1,6 +1,7 @@
 # Tangle updates itself
 
-Status: approved by Alejandro on 2026-12-21. Nothing is built yet.
+Status: approved by Alejandro on 2026-12-21, and built. No release has a key yet,
+so no copy looks for updates until the first one that does.
 
 Each point is marked **(asked)** when Alejandro said it, or approved it when he
 picked approach 1, and **(call)** when it was filled in here and is open to
@@ -64,10 +65,14 @@ Updates            [x] Keep Tangle up to date
 | Nothing newer | You have the newest version. |
 | Downloading | Getting 2.2.0, 40% |
 | Ready | 2.2.0 is ready for the next time you open Tangle. [Restart now] |
+| Another copy was updated last and not opened since | 2.2.0 is here, and waits for another copy of Tangle that is being updated. |
 | Can't switch here | 2.2.0 is out, and this copy can't update itself. [Get it] |
 | Failed three times | 2.2.0 could not be installed. [Get it] |
 | Last check failed | Couldn't check. Last time it worked: 3 days ago. |
 | Source or folder install | No checkbox. This copy is updated by hand. [Releases] |
+
+The line is remembered, so it is right again after a relaunch. A version that
+failed three times also gets one note, with the same words and "Get it".
 
 The checkbox is on by default. Off means no check and no download. "Restart to
 update" is also in the Ctrl+K list while an update is ready.
@@ -117,7 +122,13 @@ download is added.
 
 The publish job makes and signs both files. It then checks the signature
 against the public key in the source, and fails if the key is missing or does
-not match. That job runs no code from dependencies.
+not match. That job runs no code from dependencies. It waits until a person
+agrees, and takes only files with the SHA-256 that the build jobs gave. A release
+is built without caches. It fails if installed copies don't know its key, or if
+its programs don't have that key in them.
+
+A copy reads only the entry for its own system and passes over fields it doesn't
+know, so later lists can say more.
 
 Publishing the draft release is what sends the update to everyone. To stop a
 bad release, unpublish it. Copies that already took it need a newer one.
@@ -135,6 +146,9 @@ bad release, unpublish it. Copies that already took it need a newer one.
   can't mix files.
 - Requests carry no identifier, no Tangle version and no cookies. GitHub sees
   an IP address, as with any download.
+- The two files get two minutes together. A download may take as long as it
+  likes, but one that brings less than 3 KB a second for three minutes is left for
+  later.
 - With no network, or with an answer that doesn't check out, Tangle tries
   again the next day. Settings says when a check last worked. After 30 days
   without one, a single note offers the download page. **(call)**
@@ -148,7 +162,12 @@ bad release, unpublish it. Copies that already took it need a newer one.
 - In the background, to `updates/` in the data folder, off the UI thread.
 - An interrupted download goes on from where it stopped, in the next session
   too.
-- Size and SHA-256 must match before the update counts as ready.
+- Size and SHA-256 must match before the update counts as ready. A file that is
+  wrong counts as one of the three tries.
+- The signed list is kept with the update, and right before the switch everything
+  is checked again: the signature, the version, and the SHA-256 of the very bytes
+  that are installed. The Mac app was unpacked by then, so there it is
+  the app's own signature and version.
 - If a newer version appears first, it replaces the older one.
 
 ### Trying it before switching
@@ -156,8 +175,8 @@ bad release, unpublish it. Copies that already took it need a newer one.
 On Linux and the Mac, the new program is started once with `--version`. It has
 to load Chromium's library, print the expected version and exit. This catches
 a system too old for the new build before the working copy is touched. The Mac
-app must also pass `codesign` and carry the same team as the running one. On
-Windows, the installer checks the system version, which needs a `MinVersion`
+app must also pass `codesign`, which has to find that Apple's certificate for the
+running copy's team signed it. On Windows, the installer checks the system version, which needs a `MinVersion`
 in `installer.iss` to match Chromium's.
 
 AppImageLauncher steps in when an AppImage starts and watches some folders for
@@ -184,7 +203,8 @@ Mac the switch is the last thing that step does, once boards are saved.
   Tangle is running from the same folder.
 
 The old AppImage or Mac app is kept until the new one has drawn its first
-frame, then deleted.
+frame, then deleted. There is room for one, so copies that share a data folder
+wait for the one that was switched last, for a week at most.
 
 "Restart now" does the same and then opens Tangle again, once the old one has
 fully ended. On Windows the installer does the opening, which it skips today
@@ -227,14 +247,17 @@ installer. **(call)**
   every release from then on, and Tangle gets a new spare. Old copies already
   know that key, so they keep updating however long they were closed.
 - Alejandro keeps both private keys and their passwords outside GitHub.
-- This protects against a swapped download. It does not protect against
-  someone who can change the workflow and use its secrets.
+- The key is in an environment on GitHub that only `v*` tags reach, and only after
+  a person agrees.
+- This protects against a swapped download. It does not protect against bad code
+  in a tagged commit that somebody agrees to.
 
 ## Source installs
 
-`./update.sh` in the source tree moves to the newest release tag, fetches
+`./update.sh` in the source tree moves to the newest published release, fetches
 Chromium again if its version changed, and runs `./install.sh`. It stops if
-there are local changes. **(call)**
+there are local changes, or if it would have to replace a Chromium that it didn't
+fetch. **(call)**
 
 ## Testing
 

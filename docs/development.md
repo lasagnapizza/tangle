@@ -22,8 +22,8 @@ Then, on Linux:
 `./update.sh` moves to the newest published release, which it asks GitHub for
 with `curl`. It stops if anything in the tree was changed, runs `export-cef-dir`
 when `CEF_PATH` holds another Chromium than the release needs, and passes its
-arguments and `PREFIX` on to `./install.sh`. If it fails halfway, it prints the
-command that carries on.
+arguments and `PREFIX` on to `./install.sh`. It never replaces a Chromium that
+you built yourself. If it fails halfway, it prints the command to try again.
 
 On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
 `packaging/macos.sh` build the app into `dist/`. A Mac build without a Developer

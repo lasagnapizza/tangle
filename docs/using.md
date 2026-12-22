@@ -88,12 +88,17 @@ download. Nothing about you is sent: no identifier, no version, no cookies.
 GitHub sees your IP address, as with any download. To turn it off, untick "Keep
 Tangle up to date" in Settings.
 
+After three failed tries at a version, a note says that it could not be installed
+and links to the download.
+
 A `.tar.xz`, a `.zip` or a Linux package is updated by hand, and a source tree
 with `./update.sh`. If Tangle may not replace itself, it says so and links to
 the download. On a Mac, keep it in Applications.
 
 Two data folders sharing one Mac or Windows install can trip over each other's
-updates, so quit both before updating.
+updates, so quit both before updating. Copies that share one data folder take
+turns: the next one is updated once the last one has been opened again, or after a
+week.
 
 ## Your data
 

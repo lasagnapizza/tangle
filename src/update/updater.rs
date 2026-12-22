@@ -10,6 +10,7 @@ use super::{Note, Status, handover};
 use crate::store::now_secs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -68,7 +69,6 @@ struct State {
     /// The version that was just updated to, until the person has been told.
     updated: Option<Version>,
     enabled: bool,
-    closing: bool,
     /// Goes up when what has been downloaded is let go of. A check that began
     /// under another number no longer counts.
     generation: u64,
@@ -89,6 +89,9 @@ pub(super) struct Updater {
     pub(super) install: Install,
     running: Version,
     state: Mutex<State>,
+    /// Outside the lock, which `switch` holds for as long as it copies: a check
+    /// has to hear at once that it is to stop.
+    closing: AtomicBool,
     repaint: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -107,8 +110,8 @@ impl Updater {
             record.watching_since = now;
         }
         let status = if enabled { before_a_check(&record, running) } else { Status::Off };
-        let state = State { record, status, updated: None, enabled, closing: false, generation: 0 };
-        let updater = Updater { dir, install, running, state: Mutex::new(state), repaint };
+        let state = State { record, status, updated: None, enabled, generation: 0 };
+        let updater = Updater { dir, install, running, state: Mutex::new(state), closing: AtomicBool::new(false), repaint };
         if first_run {
             updater.save(&updater.lock().record);
         }
@@ -153,7 +156,7 @@ impl Updater {
     /// The generation a check would belong to, if one may be made.
     fn listening(&self) -> Option<u64> {
         let state = self.lock();
-        (state.enabled && !state.closing).then_some(state.generation)
+        (state.enabled && !self.closing.load(Ordering::Relaxed)).then_some(state.generation)
     }
 
     /// The same, if it is time for one.
@@ -162,7 +165,7 @@ impl Updater {
     }
 
     pub(super) fn listens_to(&self, generation: u64) -> bool {
-        self.lock().generation == generation
+        !self.closing.load(Ordering::Relaxed) && self.lock().generation == generation
     }
 
     /// `turn`, with a panic in it taken for a check that failed. Otherwise the
@@ -218,7 +221,7 @@ impl Updater {
 
         let mut state = self.lock();
         if state.generation != generation {
-            let closing = state.closing;
+            let closing = self.closing.load(Ordering::Relaxed);
             drop(state);
             // On closing, what has arrived is kept for the next launch to go on
             // with. Otherwise it came too late to be deleted with the rest.
@@ -385,8 +388,10 @@ impl Updater {
     }
 
     pub(super) fn stop(&self) {
+        // Under the lock, so that whoever hears of it finds the number changed
+        // too, and doesn't take a check that was stopped for one that failed.
         let mut state = self.lock();
-        state.closing = true;
+        self.closing.store(true, Ordering::Relaxed);
         state.generation += 1;
     }
 
@@ -511,7 +516,7 @@ mod tests {
     use crate::update::record::Attempt;
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     const DAY: u64 = 24 * HOUR;
 
@@ -780,6 +785,22 @@ mod tests {
         updater.set_enabled(true, NOW);
         assert_eq!(updater.status(), Status::NotYet);
         assert!(updater.due(NOW).is_some());
+    }
+
+    /// `switch` has the lock for as long as it copies. What runs meanwhile has to
+    /// hear that it is to stop, or it outlives Tangle.
+    #[test]
+    fn closing_is_heard_during_a_switch() {
+        let folder = Folder::new("heard");
+        let updater = Arc::new(folder.updater());
+        assert!(updater.listens_to(0));
+        updater.stop();
+        let held = updater.lock();
+        let (sender, answer) = std::sync::mpsc::channel();
+        let asking = updater.clone();
+        std::thread::spawn(move || sender.send(asking.listens_to(0)));
+        assert_eq!(answer.recv_timeout(Duration::from_secs(2)), Ok(false));
+        drop(held);
     }
 
     #[test]

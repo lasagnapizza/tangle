@@ -191,22 +191,36 @@ pub fn write_synced(
     text: &str,
     sync: &dyn Fn(&std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Write};
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(text.as_bytes())?;
-    sync(&file)?;
+    as_far_as_it_goes(|| sync(&file))?;
     drop(file);
     std::fs::rename(tmp, path)?;
     // The new name is in the folder, which Windows can't open as a file and
     // some network drives can't sync.
     if let Some(folder) = path.parent().filter(|_| cfg!(unix)) {
-        match sync(&std::fs::File::open(folder)?) {
-            Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => {}
+        let folder = std::fs::File::open(folder)?;
+        return as_far_as_it_goes(|| sync(&folder));
+    }
+    Ok(())
+}
+
+/// Syncs, and starts over when a signal cuts in. Some network drives can't sync
+/// at all, and that is no reason to fail.
+pub fn as_far_as_it_goes(sync: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    loop {
+        match sync() {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => return Ok(()),
+            // A Mac has two numbers for this, and Rust only knows the other one.
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(()),
             done => return done,
         }
     }
-    Ok(())
 }
 
 pub fn load_state() -> AppState {

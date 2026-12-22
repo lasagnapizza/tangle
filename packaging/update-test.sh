@@ -59,6 +59,7 @@ die() {
 #   close_window   closes the window as a person would
 #   put_by_hand    puts the build $1 in the place of $app, as a person would
 #   nothing_held   succeeds once nothing of the version before is in use
+#   stop_openers   stops what waits to open $app again
 #   let_go         undoes what deleting $work does not
 
 system() {
@@ -167,6 +168,7 @@ put_by_hand() {
   mv "$app.copy" "$app"
 }
 
+stop_openers() { :; }
 let_go() { :; }
 
 on_a_mac() { [ "$(uname -s)" = Darwin ]; }
@@ -249,6 +251,15 @@ JS
     ditto "$(unpacked "$1")" "$app.copy"
     mv "$app" "$work/bin.app"
     mv "$app.copy" "$app"
+  }
+
+  # The shell that waits for Tangle to end, and `open` itself. Both have the app
+  # at the end of their arguments. What macOS was asked for just before gets the
+  # time to start, so that it can be stopped too.
+  stop_openers() {
+    [ -n "$app" ] || return 0
+    pkill -9 -f -- "/usr/bin/open -n .*$app\$" || true
+    sleep 1
   }
 
   one_open() { [ "$(started_from "$app/Contents/MacOS" | wc -l)" -le 1 ]; }
@@ -389,6 +400,8 @@ kill_all() {
 finish() {
   local result=$?
   trap - EXIT
+  # First, or it would open Tangle again as soon as that is gone.
+  stop_openers || true
   kill_all
   until_true 10 none_open || true
   [ "${#helpers[@]}" = 0 ] || kill "${helpers[@]}" 2> /dev/null || true
@@ -401,6 +414,8 @@ finish() {
     tail -n 20 "$data/cef.log" >&2 2> /dev/null || true
   fi
   wait 2> /dev/null || true
+  # Again, right before its folder goes.
+  kill_all
   let_go
   rm -rf "$work"
   exit "$result"
@@ -543,6 +558,7 @@ main() {
   work="$(cd "$(mktemp -d)" && pwd -P)"
   data="$work/data"
   helpers=()
+  app=""
   restart=""
   trap finish EXIT
   make_board

@@ -34,6 +34,12 @@ pub trait Program {
     /// installed copy is as it was. It does when `version` has not been asked, or
     /// was not the running one, or the file is another by now.
     fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String>;
+    /// Lets go of what a check that was cut short left behind in `dir` and that
+    /// can't just be deleted: a mounted disk image, on a Mac. True when it did.
+    fn let_go(&self, dir: &Path) -> bool {
+        let _ = dir;
+        false
+    }
 }
 
 /// The real one.
@@ -82,7 +88,9 @@ impl Program for Installed<'_> {
             Install::Mac(app) => {
                 self.our_bundle.set(None);
                 let before = bundle::marks(app);
-                let version = super::check::version_of(&bundle::program(app, &self.tools)?, ANSWER, &|| true)?;
+                let tools = self.tools.within(self.tools.answer);
+                let program = bundle::program(app, &tools)?;
+                let version = super::check::version_of(&program, tools.left(), &|| true)?;
                 if version == self.running && bundle::marks(app) == before {
                     self.our_bundle.set(before);
                 }
@@ -109,6 +117,11 @@ impl Program for Installed<'_> {
             }
         }
     }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    fn let_go(&self, dir: &Path) -> bool {
+        matches!(self.install, Install::Mac(_)) && bundle::let_go(dir, &self.tools)
+    }
 }
 
 #[cfg(unix)]
@@ -117,7 +130,7 @@ const UNKNOWN: &str = "the installed one is not known to be the running version"
 /// How long the installed program may take to say its version. Nobody sees a
 /// window until it has.
 #[cfg(unix)]
-const ANSWER: Duration = Duration::from_secs(20);
+pub const ANSWER: Duration = Duration::from_secs(20);
 
 /// Tells one file from another that took its name, or that was written over it.
 #[cfg(unix)]
@@ -145,7 +158,7 @@ pub fn beside(file: &Path) -> PathBuf {
 
 /// The process a file or bundle beside the program belongs to.
 #[cfg(unix)]
-fn whose(file: &Path) -> Option<i32> {
+pub fn whose(file: &Path) -> Option<i32> {
     file.file_name()?.to_str()?.strip_prefix(BESIDE)?.parse().ok().filter(|&pid| pid > 0)
 }
 
@@ -181,6 +194,10 @@ pub fn tidy(install: &Install) {
         let entries = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
         let of_the_dead = |pid| pid as u32 == std::process::id() || has_ended(pid);
         entries.filter(|path| whose(path).is_some_and(of_the_dead)).for_each(|path| remove(&path));
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        if let Install::Mac(app) = install {
+            bundle::tidy_out(&install::real(app), &of_the_dead);
+        }
     }
     #[cfg(not(unix))]
     let _ = install;
@@ -262,6 +279,10 @@ pub fn settle(
         {
             remove(&waiting.file);
         }
+    }
+
+    if program.let_go(dir) {
+        log("let go of a disk image that was left");
     }
 
     let (what, swapped) = match launch {

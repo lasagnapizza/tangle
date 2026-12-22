@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How Apple's programs are run.
 #[derive(Clone, Copy)]
@@ -26,20 +26,54 @@ pub struct Tools<'a> {
     pub bin: &'a str,
     /// Asked all the time. With `false` the one that runs is stopped.
     pub go_on: &'a dyn Fn() -> bool,
+    /// Writes a line to the log of updates.
+    pub log: &'a dyn Fn(&str),
+    /// How long the installed app may take to say its version, and all copies of
+    /// one switch together. Somebody waits for both.
+    pub answer: Duration,
+    pub copies: Duration,
+    /// When everything has to be done, if somebody waits for it.
+    pub until: Option<Instant>,
 }
 
-/// How long one of them may take. Copying and checking go through all of
-/// Chromium, on a disk that may be slow.
+/// How long one of them may take while nobody waits for it. Copying and checking
+/// go through all of Chromium, on a disk that may be slow.
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
 impl Tools<'static> {
-    pub const OF_THE_SYSTEM: Tools<'static> = Tools { bin: "/usr/bin", go_on: &|| true };
+    pub const OF_THE_SYSTEM: Tools<'static> = Tools {
+        bin: "/usr/bin",
+        go_on: &|| true,
+        log: &super::record::log,
+        answer: switch::ANSWER,
+        copies: Duration::from_secs(60),
+        until: None,
+    };
 }
 
 impl Tools<'_> {
+    /// The same, with an end to all they do from here on.
+    pub fn within(self, limit: Duration) -> Self {
+        Tools { until: Some(Instant::now() + limit), ..self }
+    }
+
+    /// How long the next step may take.
+    pub fn left(&self) -> Duration {
+        self.until.map_or(LIMIT, |until| until.saturating_duration_since(Instant::now()))
+    }
+
+    /// An error once it is over, between steps that can't be stopped.
+    fn in_time(&self) -> Result<(), String> {
+        if !(self.go_on)() {
+            return Err("stopped".into());
+        }
+        if self.left().is_zero() { Err("it took too long".into()) } else { Ok(()) }
+    }
+
     /// Runs one to its end. Failing is an error, with what it said about it.
     fn run(&self, name: &str, args: &[&OsStr]) -> Result<Output, String> {
-        let output = run(Command::new(Path::new(self.bin).join(name)).args(args), LIMIT, self.go_on)
+        self.in_time()?;
+        let output = run(Command::new(Path::new(self.bin).join(name)).args(args), self.left(), self.go_on)
             .map_err(|why| format!("{name}: {why}"))?;
         if output.status.success() {
             return Ok(output);
@@ -68,11 +102,17 @@ pub fn prepare(dmg: &Path, dir: &Path, running: &Path, version: &str, tools: &To
     let done = unpack(dmg, &dir.join("mount"), &app, tools)
         .and_then(|()| check(&app, running, tools))
         .and_then(|()| try_out(&program(&app, tools)?, version, TRIAL, tools.go_on))
-        .and_then(|()| sync_all_of(&app).map_err(|e| format!("could not write {}: {e}", app.display())))
+        .and_then(|()| sync_all_of(&app, tools))
         .and_then(|()| fs::rename(&app, &ready).map_err(|e| format!("could not write {}: {e}", ready.display())));
     remove(&work);
     done?;
     switch::sync_folder(&ready);
+    // Closing from here on, it would never get on record, and with the image gone
+    // as well everything would have to be downloaded again.
+    if let Err(why) = tools.in_time() {
+        remove(&ready);
+        return Err(why);
+    }
     remove(dmg);
     Ok(ready)
 }
@@ -93,12 +133,25 @@ fn unpack(dmg: &Path, mount: &Path, to: &Path, tools: &Tools) -> Result<(), Stri
     copied.map(drop)
 }
 
+/// Lets go of a disk image that a Tangle which ended in the middle has left
+/// mounted. True when there was one, and it is gone.
+pub fn let_go(dir: &Path, tools: &Tools) -> bool {
+    let mount = dir.join("mount");
+    let there = || fs::symlink_metadata(&mount).is_ok();
+    if !there() {
+        return false;
+    }
+    detach(&mount, tools);
+    !there()
+}
+
 /// Lets go of the disk image at `mount`, if there is one, and deletes the folder.
-/// Also when Tangle is closing, since nobody else would.
+/// Also when Tangle is closing, since nobody else would. A launch can be waiting
+/// for it, so not for long.
 fn detach(mount: &Path, tools: &Tools) {
     // This deletes nothing but an empty folder, so never what is in an image.
     let done = || fs::remove_dir(mount).is_ok() || fs::symlink_metadata(mount).is_err();
-    let tools = Tools { go_on: &|| true, ..*tools };
+    let tools = Tools { go_on: &|| true, ..*tools }.within(Duration::from_secs(20));
     for force in [&[][..], &[], &["-force"]] {
         if done() {
             return;
@@ -241,11 +294,13 @@ fn c_path(path: &Path) -> io::Result<CString> {
 }
 
 /// Puts a copy of the bundle `new` at `app`, after copying what is there to
-/// `keep_old`. When this fails, `app` is as it was.
+/// `keep_old`. When this fails, `app` is as it was. A disk too slow for it is a
+/// failure too: quitting waits for this, with a window that no longer answers.
 ///
 /// The bundle that was at `app` stays beside it under a hidden name: Chromium
 /// still runs from it. `switch::tidy` deletes it once this process has ended.
 pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
+    let tools = &tools.within(tools.copies);
     let app = app.canonicalize().map_err(|e| format!("{} can't be found: {e}", app.display()))?;
     if marks(&app) != Some(ours) {
         return Err(switch::CHANGED.into());
@@ -273,7 +328,7 @@ fn put_over(app: &Path, ours: Marks, new: &Path, disk: &dyn Disk, tools: &Tools)
     // As if it was made just now, or macOS may go on showing the icon and the
     // version it remembers for this path.
     let _ = fs::File::open(&beside).and_then(|folder| folder.set_modified(std::time::SystemTime::now()));
-    let put = if marks(app) == Some(ours) { exchange(app, &beside, disk) } else { Err(switch::CHANGED.into()) };
+    let put = if marks(app) == Some(ours) { exchange(app, &beside, disk, tools) } else { Err(switch::CHANGED.into()) };
     match &put {
         Ok(()) => switch::sync_folder(app),
         // With nothing at `app`, this may be the only whole one there is.
@@ -286,7 +341,7 @@ fn put_over(app: &Path, ours: Marks, new: &Path, disk: &dyn Disk, tools: &Tools)
 /// Has two bundles in one folder change places. There is an app at `app` at
 /// every moment, but on a disk that can't exchange: there it takes two steps,
 /// and the first is undone when the second fails.
-fn exchange(app: &Path, beside: &Path, disk: &dyn Disk) -> Result<(), String> {
+fn exchange(app: &Path, beside: &Path, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
     let failed = |e: io::Error| format!("could not put it at {}: {e}", app.display());
     match disk.exchange(app, beside) {
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => {}
@@ -295,11 +350,13 @@ fn exchange(app: &Path, beside: &Path, disk: &dyn Disk) -> Result<(), String> {
         done => return done.map_err(failed),
     }
 
-    // Not a name that `switch::tidy` deletes: if the Mac stops right here, this
-    // is where the app is.
+    // If the Mac stops between the two, this is where the app is, and the log is
+    // how anyone would know.
     let mut aside = beside.as_os_str().to_owned();
-    aside.push("-out");
+    aside.push(out(app));
     let aside = PathBuf::from(aside);
+    let running = super::manifest::Version::running();
+    (tools.log)(&format!("switching from {running}: this disk can't exchange two, so it moves to {}", aside.display()));
     disk.rename(app, &aside).map_err(failed)?;
     if let Err(why) = disk.rename(beside, app) {
         let why = failed(why);
@@ -311,6 +368,29 @@ fn exchange(app: &Path, beside: &Path, disk: &dyn Disk) -> Result<(), String> {
     // Where it would be had the disk exchanged them.
     let _ = disk.rename(&aside, beside);
     Ok(())
+}
+
+/// The end of the name an app waits under between two renames. It says which app
+/// it is, since others can be in the same folder.
+fn out(app: &Path) -> OsString {
+    let mut out = OsString::from("-out-");
+    out.push(app.file_stem().unwrap_or_default());
+    out
+}
+
+/// Deletes what is left under such a name by a process that `has_ended`, but
+/// only once there is a whole app at `app` again. Until then it is the only one.
+pub fn tidy_out(app: &Path, has_ended: &dyn Fn(i32) -> bool) {
+    let whole = marks(app).is_some_and(|marks| marks.iter().all(Option::is_some));
+    let Some(folder) = app.parent().filter(|_| whole) else { return };
+    let out = out(app);
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let beside = name.as_bytes().strip_suffix(out.as_bytes()).map(|name| Path::new(OsStr::from_bytes(name)));
+        if beside.and_then(switch::whose).is_some_and(has_ended) {
+            remove(&entry.path());
+        }
+    }
 }
 
 /// Copies a bundle and waits until it is on the disk. One that fails leaves
@@ -325,7 +405,7 @@ fn copy(from: &Path, to: &Path, tools: &Tools) -> Result<(), String> {
             remove(to);
             tools.run("ditto", &[from.as_os_str(), to.as_os_str()]).map(drop)
         })
-        .and_then(|()| sync_all_of(to).map_err(|e| e.to_string()));
+        .and_then(|()| sync_all_of(to, tools));
     match copied {
         Ok(()) => switch::sync_folder(to),
         Err(_) => remove(to),
@@ -349,28 +429,27 @@ fn clone(from: &Path, to: &Path) -> io::Result<()> {
 /// Has everything in a folder written out. A Mac's `File::sync_all` also waits
 /// for the disk itself to empty its memory, which would take seconds for all the
 /// files here. The caller does that once, for the folder that holds this one.
-fn sync_all_of(folder: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
+fn sync_all_of(folder: &Path, tools: &Tools) -> Result<(), String> {
+    let failed = |e: io::Error| format!("{} did not reach the disk: {e}", folder.display());
+    for entry in fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let kind = entry.file_type().map_err(failed)?;
         if kind.is_dir() {
-            sync_all_of(&entry.path())?;
+            sync_all_of(&entry.path(), tools)?;
         } else if kind.is_file() {
-            sync(&entry.path())?;
+            tools.in_time()?;
+            sync(&entry.path()).map_err(failed)?;
         }
     }
-    sync(folder)
+    sync(folder).map_err(failed)
 }
 
 fn sync(path: &Path) -> io::Result<()> {
     let file = fs::File::open(path)?;
-    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    // Some network drives can't.
-    let cannot = matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
-    if cannot { Ok(()) } else { Err(error) }
+    crate::store::as_far_as_it_goes(|| match unsafe { libc::fsync(file.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    })
 }
 
 // ---- opening ---------------------------------------------------------------
@@ -433,14 +512,15 @@ fn open_arguments(app: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Vec<OsS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::check::tests::{Folder, NEWER, RUNNING};
+    use crate::update::check::Source;
+    use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING, release};
     use crate::update::install::Install;
-    use crate::update::manifest::Version;
+    use crate::update::manifest::{Release, Version};
     use crate::update::record::{Record, Waiting};
     use crate::update::switch::{Installed, Program, settle, tidy};
+    use crate::update::updater::Updater;
     use std::cell::RefCell;
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::time::Instant;
 
     /// As in packaging/macos.sh, with the space.
     const NAME: &str = "Tangle Browser.app";
@@ -478,6 +558,7 @@ esac"#;
         folder: Folder,
         bin: String,
         app: PathBuf,
+        log: Box<dyn Fn(&str)>,
     }
 
     impl Mac {
@@ -490,11 +571,13 @@ esac"#;
             }
             let app = folder.updates().with_file_name("apps").join(NAME);
             make(&app, RUNNING);
-            Mac { folder, bin: bin.to_str().unwrap().into(), app }
+            let updates = folder.updates();
+            let log = Box::new(move |line: &str| crate::update::record::log_in(&updates, line));
+            Mac { folder, bin: bin.to_str().unwrap().into(), app, log }
         }
 
         fn tools(&self) -> Tools<'_> {
-            Tools { bin: &self.bin, go_on: &|| true }
+            Tools { bin: &self.bin, log: &self.log, ..Tools::OF_THE_SYSTEM }
         }
 
         fn old(&self) -> PathBuf {
@@ -649,17 +732,74 @@ esac"#;
         }
     }
 
+    /// Quitting waits for these, with a window that no longer answers.
+    #[test]
+    fn a_slow_disk_does_not_hold_up_a_quit() {
+        let mac = Mac::new("mac-slow");
+        let install = mac.install();
+        let mut installed = mac.installed(&install, RUNNING);
+        (installed.tools.answer, installed.tools.copies) = (Duration::from_millis(400), Duration::from_millis(400));
+        let started = Instant::now();
+        let plutil = Path::new(&mac.bin).join("plutil");
+        script(&plutil, "sleep 5");
+        assert!(installed.version().is_err());
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+
+        script(&plutil, PLUTIL);
+        installed.tools.answer = Tools::OF_THE_SYSTEM.answer;
+        assert_eq!(installed.version(), Ok(RUNNING));
+        // Each copy would be in time, and both together are not. A Mac's clones
+        // are, so the time is up from the start there.
+        script(&Path::new(&mac.bin).join("meanwhile"), "sleep 0.3");
+        if cfg!(target_os = "macos") {
+            installed.tools.copies = Duration::ZERO;
+        }
+        let started = Instant::now();
+        assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
+        // Nobody waits longer than this.
+        assert!(Tools::OF_THE_SYSTEM.answer + Tools::OF_THE_SYSTEM.copies <= Duration::from_secs(90));
+    }
+
     /// No app at the path any more, so every whole one counts.
     #[test]
     fn nothing_is_deleted_when_the_old_app_cannot_go_back() {
         let mac = Mac::new("mac-no-way-back");
         let why = mac.replace(Some(&mac.old()), &Bad::new(libc::ENOTSUP, &[2, 3])).unwrap_err();
-        let aside = format!("{}-out", hidden());
+        let aside = format!("{}-out-Tangle Browser", hidden());
         assert!(why.contains(&aside), "{why}");
         assert_eq!(mac.beside(), [hidden(), aside.clone()]);
+        // If the Mac had stopped there, the log would be all there is to go by.
+        assert!(mac.folder.log().contains(&aside), "{}", mac.folder.log());
         tidy(&mac.install());
-        assert_eq!(version(&mac.app.with_file_name(aside)), "2.2.0");
+        // Another app in the same folder says nothing about this one.
+        let other = mac.app.with_file_name("Other.app");
+        make(&other, RUNNING);
+        tidy(&Install::Mac(other.clone()));
+        remove(&other);
+        // Nor does one that is not all there.
+        fs::create_dir_all(mac.app.join("Contents")).unwrap();
+        tidy(&mac.install());
+        remove(&mac.app);
+        assert_eq!(version(&mac.app.with_file_name(&aside)), "2.2.0");
         assert_eq!(version(&mac.old()), "2.2.0");
+
+        make(&mac.app, RUNNING);
+        tidy(&mac.install());
+        assert_eq!(mac.beside(), [NAME]);
+    }
+
+    /// The path is on record before the app leaves it.
+    #[test]
+    fn where_the_old_app_waits_is_logged_first() {
+        let mac = Mac::new("mac-logged");
+        assert!(mac.replace(None, &Bad::new(libc::ENOTSUP, &[1])).is_err());
+        assert!(mac.folder.log().contains("-out-Tangle Browser"), "{}", mac.folder.log());
+        // Nothing to say on a disk that can.
+        let mac = Mac::new("mac-not-logged");
+        mac.replace(None, &RealDisk).unwrap();
+        assert_eq!(mac.folder.log(), "");
     }
 
     /// macOS can refuse to let one app change another. That is a failure like
@@ -848,6 +988,60 @@ esac"#;
         assert!(why.contains("stopped"), "{why}");
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg"]);
+    }
+
+    /// Tangle is closed at the moment the new version turns out to be good. It
+    /// won't get on record any more, and must not have to be downloaded again.
+    #[test]
+    fn closing_right_after_the_trial_keeps_the_download() {
+        struct Closing<'a> {
+            mac: &'a Mac,
+            updater: &'a Updater,
+        }
+        impl Source for Closing<'_> {
+            fn latest(&self) -> Result<Release, String> {
+                Ok(release("2.3.0"))
+            }
+            fn fetch(&self, _: &Release) -> Result<PathBuf, String> {
+                Ok(self.mac.image(|top| make(&top.join(NAME), NEWER)))
+            }
+            fn prepare(&self, _: &Release, dmg: PathBuf) -> Result<PathBuf, String> {
+                let go_on = || {
+                    if self.mac.folder.updates().join("2.3.0-tangle.dmg.app").exists() {
+                        self.updater.stop();
+                    }
+                    self.updater.listens_to(0)
+                };
+                let done = prepare(&dmg, &self.mac.folder.updates(), &self.mac.app, "2.3.0", &Tools { go_on: &go_on, ..self.mac.tools() });
+                assert_eq!(done, Err("stopped".into()));
+                done
+            }
+        }
+        let mac = Mac::new("mac-closed-after-trial");
+        let updater = Updater::new(mac.folder.updates(), mac.install(), RUNNING, true, NOW, Box::new(|| {}));
+        updater.turn(0, &Closing { mac: &mac, updater: &updater }, &|| NOW);
+        assert_eq!(mac.folder.names(), ["2.3.0-tangle.dmg", "log.txt", "record.json"]);
+        let saved = mac.folder.saved();
+        assert_eq!((saved.tries.len(), saved.waiting, saved.partial), (0, None, true));
+    }
+
+    #[test]
+    fn a_launch_lets_go_of_an_image_that_was_left() {
+        let mac = Mac::new("mac-left-mounted");
+        let install = mac.install();
+        let log = PathBuf::from(format!("{}/hdiutil.log", mac.bin));
+        for enabled in [true, false] {
+            let launch = || settle(&mac.folder.updates(), &install, RUNNING, enabled, &mac.installed(&install, RUNNING), &|_| {});
+            // Every other launch has nothing to do with it.
+            assert!(!launch());
+            assert!(!log.exists());
+            let mount = mac.folder.updates().join("mount");
+            fs::create_dir_all(mount.join("Tangle Browser.app")).unwrap();
+            assert!(!launch());
+            assert!(!mount.exists());
+            assert_eq!(fs::read_to_string(&log).unwrap(), "detach\n");
+            fs::remove_file(&log).unwrap();
+        }
     }
 
     #[test]

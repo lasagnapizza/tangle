@@ -469,6 +469,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The numbers as they come from the system: Rust has no name of its own for
+    /// a Mac's 45, which is what a network drive says there.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_cannot_sync_is_no_failure() {
+        use std::io::Error;
+        for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL] {
+            assert!(store::as_far_as_it_goes(|| Err(Error::from_raw_os_error(code))).is_ok(), "{code}");
+        }
+        let full = store::as_far_as_it_goes(|| Err(Error::from_raw_os_error(libc::ENOSPC)));
+        assert_eq!(full.unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        // A signal came in between. That says nothing about the disk.
+        let asked = std::cell::Cell::new(0);
+        let sync = || {
+            asked.set(asked.get() + 1);
+            if asked.get() < 3 { Err(Error::from_raw_os_error(libc::EINTR)) } else { Ok(()) }
+        };
+        assert!(store::as_far_as_it_goes(sync).is_ok());
+
+        // Neither the file nor its folder.
+        let dir = folder("cannot-sync");
+        let path = dir.join("record.json");
+        store::write_synced(&path, "new", &|_| Err(Error::from_raw_os_error(libc::ENOTSUP))).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_drawn_frame_ends_the_attempt() {
         let mut record = switched(Some("old"));

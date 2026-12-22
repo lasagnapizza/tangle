@@ -32,6 +32,10 @@ pub struct Tools<'a> {
     /// one switch together. Somebody waits for both.
     pub answer: Duration,
     pub copies: Duration,
+    /// The same for putting the old version back. There is no window yet that
+    /// could freeze, and a disk too slow for it is as slow at the next launch:
+    /// giving up would leave nothing but a version that doesn't start.
+    pub put_back: Duration,
     /// When everything has to be done, if somebody waits for it.
     pub until: Option<Instant>,
 }
@@ -47,6 +51,7 @@ impl Tools<'static> {
         log: &super::record::log,
         answer: switch::ANSWER,
         copies: Duration::from_secs(60),
+        put_back: LIMIT,
         until: None,
     };
 }
@@ -294,13 +299,15 @@ fn c_path(path: &Path) -> io::Result<CString> {
 }
 
 /// Puts a copy of the bundle `new` at `app`, after copying what is there to
-/// `keep_old`. When this fails, `app` is as it was. A disk too slow for it is a
-/// failure too: quitting waits for this, with a window that no longer answers.
+/// `keep_old`. When this fails, `app` is as it was. A disk too slow for a
+/// switch is a failure too: quitting waits for it, with a window that no longer
+/// answers.
 ///
 /// The bundle that was at `app` stays beside it under a hidden name: Chromium
 /// still runs from it. `switch::tidy` deletes it once this process has ended.
 pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
-    let tools = &tools.within(tools.copies);
+    // Only a put-back has nothing to keep.
+    let tools = &tools.within(if keep_old.is_some() { tools.copies } else { tools.put_back });
     let app = app.canonicalize().map_err(|e| format!("{} can't be found: {e}", app.display()))?;
     if marks(&app) != Some(ours) {
         return Err(switch::CHANGED.into());
@@ -760,6 +767,31 @@ esac"#;
         assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
         // Nobody waits longer than this.
         assert!(Tools::OF_THE_SYSTEM.answer + Tools::OF_THE_SYSTEM.copies <= Duration::from_secs(90));
+    }
+
+    /// The same disk at every launch: giving up on it once is giving up for good.
+    #[test]
+    fn the_old_version_gets_more_time_than_a_switch() {
+        let mac = Mac::new("mac-slow-put-back");
+        let install = mac.install();
+        let mut installed = mac.installed(&install, RUNNING);
+        script(&Path::new(&mac.bin).join("meanwhile"), "sleep 0.6");
+        // A Mac's clones take no time, so there none is left from the start.
+        let short = if cfg!(target_os = "macos") { Duration::ZERO } else { Duration::from_millis(300) };
+        installed.tools.copies = short;
+        assert_eq!(installed.version(), Ok(RUNNING));
+        assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+        assert_eq!((version(&mac.app), mac.beside()), ("2.2.0".into(), vec![NAME.to_string()]));
+        // Without a copy to keep, it is a put-back.
+        installed.replace(&mac.new_app(), None).unwrap();
+        assert_eq!(version(&mac.app), "2.3.0");
+        // That one ends some time too.
+        let mut installed = mac.installed(&install, NEWER);
+        installed.tools.put_back = short;
+        assert_eq!(installed.version(), Ok(NEWER));
+        remove(&mac.app.with_file_name(hidden()));
+        assert!(installed.replace(&mac.new_app(), None).is_err());
+        assert_eq!(Tools::OF_THE_SYSTEM.put_back, Duration::from_secs(5 * 60));
     }
 
     /// No app at the path any more, so every whole one counts.

@@ -7,6 +7,8 @@
 //! a shell. Linux runs the tests of this with scripts in their place.
 
 use super::check::{Output, TRIAL, on_one_line, run, try_out};
+use super::fetch::Miss;
+use super::manifest::Release;
 use super::switch::{self, Stamp};
 use super::updater::remove;
 use serde::Deserialize;
@@ -209,6 +211,17 @@ fn check(new: &Path, running: &Path, tools: &Tools) -> Result<(), String> {
     Ok(())
 }
 
+/// The same for a copy that is about to be put in the place of `running`. The
+/// signed list knows the disk image, which is gone by then, but its version still
+/// has to be the one that the signature of the app covers.
+fn check_again(copy: &Path, running: &Path, signed: &Release, tools: &Tools) -> Result<(), String> {
+    check(copy, running, tools)?;
+    match info(copy, tools)?.version {
+        version if version == signed.version => Ok(()),
+        version => Err(format!("it is {version:?} and not {}", signed.version)),
+    }
+}
+
 /// The team that signed an app, or nothing for one that was signed on the spot,
 /// as a build for testing is.
 fn team(app: &Path, tools: &Tools) -> Result<Option<String>, String> {
@@ -233,6 +246,8 @@ struct Info {
     identifier: String,
     #[serde(rename = "CFBundleExecutable")]
     executable: String,
+    #[serde(rename = "CFBundleShortVersionString", default)]
+    version: String,
 }
 
 fn info(app: &Path, tools: &Tools) -> Result<Info, String> {
@@ -301,11 +316,19 @@ fn c_path(path: &Path) -> io::Result<CString> {
 /// Puts a copy of the bundle `new` at `app`, after copying what is there to
 /// `keep_old`. When this fails, `app` is as it was. A disk too slow for a
 /// switch is a failure too: quitting waits for it, with a window that no longer
-/// answers.
+/// answers. The copy has to be the app of `signed`, if that is given.
 ///
 /// The bundle that was at `app` stays beside it under a hidden name: Chromium
 /// still runs from it. `switch::tidy` deletes it once this process has ended.
-pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
+pub fn replace(
+    app: &Path,
+    ours: Marks,
+    new: &Path,
+    keep_old: Option<&Path>,
+    signed: Option<&Release>,
+    disk: &dyn Disk,
+    tools: &Tools,
+) -> Result<(), Miss> {
     // Only a put-back has nothing to keep.
     let tools = &tools.within(if keep_old.is_some() { tools.copies } else { tools.put_back });
     let app = app.canonicalize().map_err(|e| format!("{} can't be found: {e}", app.display()))?;
@@ -313,12 +336,12 @@ pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, dis
         return Err(switch::CHANGED.into());
     }
     if !new.is_dir() {
-        return Err(format!("{} is not there", new.display()));
+        return Err(format!("{} is not there", new.display()).into());
     }
     if let Some(keep) = keep_old {
         switch::keep_whole(keep, |to| copy(&app, to, tools))?;
     }
-    let put = put_over(&app, ours, new, disk, tools);
+    let put = put_over(&app, ours, new, signed, disk, tools);
     // Of no use when nothing was replaced, and the disk may be full.
     if put.is_err()
         && app.exists()
@@ -329,13 +352,27 @@ pub fn replace(app: &Path, ours: Marks, new: &Path, keep_old: Option<&Path>, dis
     put
 }
 
-fn put_over(app: &Path, ours: Marks, new: &Path, disk: &dyn Disk, tools: &Tools) -> Result<(), String> {
+fn put_over(
+    app: &Path,
+    ours: Marks,
+    new: &Path,
+    signed: Option<&Release>,
+    disk: &dyn Disk,
+    tools: &Tools,
+) -> Result<(), Miss> {
     let beside = switch::beside(app);
     copy(new, &beside, tools)?;
+    if let Some(signed) = signed
+        && let Err(why) = check_again(&beside, app, signed, tools)
+    {
+        remove(&beside);
+        // Out of time says nothing about the app.
+        return Err(if tools.in_time().is_ok() { Miss::Wrong(why) } else { Miss::Later(why) });
+    }
     // As if it was made just now, or macOS may go on showing the icon and the
     // version it remembers for this path.
     let _ = fs::File::open(&beside).and_then(|folder| folder.set_modified(std::time::SystemTime::now()));
-    let put = if marks(app) == Some(ours) { exchange(app, &beside, disk, tools) } else { Err(switch::CHANGED.into()) };
+    let put = if marks(app) == Some(ours) { exchange(app, &beside, disk, tools).map_err(Miss::from) } else { Err(switch::CHANGED.into()) };
     match &put {
         Ok(()) => switch::sync_folder(app),
         // With nothing at `app`, this may be the only whole one there is.
@@ -520,9 +557,9 @@ fn open_arguments(app: &Path, var: &dyn Fn(&str) -> Option<OsString>) -> Vec<OsS
 mod tests {
     use super::*;
     use crate::update::check::Source;
-    use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING, release};
+    use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING, key, release, sign};
     use crate::update::install::Install;
-    use crate::update::manifest::{Release, Version};
+    use crate::update::manifest::{Release, Signed, Version};
     use crate::update::record::{Record, Waiting};
     use crate::update::switch::{Installed, Program, settle, tidy};
     use crate::update::updater::Updater;
@@ -591,9 +628,13 @@ esac"#;
             self.folder.updates().join("old")
         }
 
+        fn new_app_path(&self) -> PathBuf {
+            self.folder.updates().join("2.3.0-tangle.dmg.app")
+        }
+
         /// The new version, unpacked.
         fn new_app(&self) -> PathBuf {
-            let app = self.folder.updates().join("2.3.0-tangle.dmg.app");
+            let app = self.new_app_path();
             if !app.exists() {
                 make(&app, NEWER);
             }
@@ -618,7 +659,7 @@ esac"#;
 
         fn installed<'a>(&'a self, install: &'a Install, running: Version) -> Installed<'a> {
             let mut installed = Installed::new(install, running);
-            installed.tools = self.tools();
+            (installed.tools, installed.keys) = (self.tools(), vec![key()]);
             installed
         }
 
@@ -627,7 +668,10 @@ esac"#;
         }
 
         fn replace(&self, keep_old: Option<&Path>, disk: &dyn Disk) -> Result<(), String> {
-            replace(&self.app, marks(&self.app).unwrap(), &self.new_app(), keep_old, disk, &self.tools())
+            let signed = keep_old.map(|_| release("2.3.0"));
+            let ours = marks(&self.app).unwrap();
+            replace(&self.app, ours, &self.new_app(), keep_old, signed.as_ref(), disk, &self.tools())
+                .map_err(|why| why.to_string())
         }
 
         /// What is in the folder with the app.
@@ -650,14 +694,18 @@ esac"#;
             fs::create_dir_all(app.join("Contents").join(folder)).unwrap();
         }
         script(&app.join("Contents/MacOS/Tangle Browser"), &format!("[ \"$1\" = --version ] && echo {version}"));
-        plist(app, ID, "Tangle Browser");
+        plist(app, ID, "Tangle Browser", version);
         fs::write(app.join("Contents/_CodeSignature/CodeResources"), version.to_string()).unwrap();
         fs::write(app.join("Contents/team"), TEAM).unwrap();
         symlink("MacOS", app.join("Contents/Current")).unwrap();
     }
 
-    fn plist(app: &Path, identifier: &str, executable: &str) {
-        let info = serde_json::json!({ "CFBundleIdentifier": identifier, "CFBundleExecutable": executable });
+    fn plist(app: &Path, identifier: &str, executable: &str, version: Version) {
+        let info = serde_json::json!({
+            "CFBundleIdentifier": identifier,
+            "CFBundleExecutable": executable,
+            "CFBundleShortVersionString": version.to_string(),
+        });
         fs::write(app.join("Contents/Info.plist"), info.to_string()).unwrap();
     }
 
@@ -707,7 +755,7 @@ esac"#;
         let install = mac.install();
         let installed = mac.installed(&install, RUNNING);
         assert_eq!(installed.version(), Ok(RUNNING));
-        installed.replace(&mac.new_app(), Some(&mac.old())).unwrap();
+        installed.replace(&mac.new_app(), Some(&mac.old()), Some(&release("2.3.0"))).unwrap();
         assert_eq!((version(&mac.app), version(&mac.old())), ("2.3.0".into(), "2.2.0".into()));
         assert_eq!(version(&mac.new_app()), "2.3.0");
         // The one that runs is still there, whole, until its process has ended.
@@ -762,7 +810,7 @@ esac"#;
             installed.tools.copies = Duration::ZERO;
         }
         let started = Instant::now();
-        assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+        assert!(installed.replace(&mac.new_app(), Some(&mac.old()), Some(&release("2.3.0"))).is_err());
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
         assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
         // Nobody waits longer than this.
@@ -780,17 +828,17 @@ esac"#;
         let short = if cfg!(target_os = "macos") { Duration::ZERO } else { Duration::from_millis(300) };
         installed.tools.copies = short;
         assert_eq!(installed.version(), Ok(RUNNING));
-        assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+        assert!(installed.replace(&mac.new_app(), Some(&mac.old()), Some(&release("2.3.0"))).is_err());
         assert_eq!((version(&mac.app), mac.beside()), ("2.2.0".into(), vec![NAME.to_string()]));
         // Without a copy to keep, it is a put-back.
-        installed.replace(&mac.new_app(), None).unwrap();
+        installed.replace(&mac.new_app(), None, None).unwrap();
         assert_eq!(version(&mac.app), "2.3.0");
         // That one ends some time too.
         let mut installed = mac.installed(&install, NEWER);
         installed.tools.put_back = short;
         assert_eq!(installed.version(), Ok(NEWER));
         remove(&mac.app.with_file_name(hidden()));
-        assert!(installed.replace(&mac.new_app(), None).is_err());
+        assert!(installed.replace(&mac.new_app(), None, None).is_err());
         assert_eq!(Tools::OF_THE_SYSTEM.put_back, Duration::from_secs(5 * 60));
     }
 
@@ -845,6 +893,34 @@ esac"#;
         assert_eq!(*disk.renamed.borrow(), 0);
     }
 
+    /// Each of them would pass for the new version, had it not been looked at again.
+    #[test]
+    fn an_app_that_was_changed_while_it_waited_is_not_installed() {
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 4] = [
+            ("sealed resource", |app| fs::write(app.join("Contents/damaged"), "").unwrap()),
+            ("signed by", |app| fs::write(app.join("Contents/team"), "Z9Y8X7W6V5").unwrap()),
+            ("com.example.other", |app| plist(app, "com.example.other", "Tangle Browser", NEWER)),
+            // An older one of ours, with a hole that is known by now.
+            ("2.1.0", |app| {
+                remove(app);
+                make(app, Version(2, 1, 0));
+            }),
+        ];
+        for (why, change) in changes {
+            let mac = Mac::new("mac-changed");
+            let waiting = Waiting { file: mac.new_app(), ..mac.folder.waiting("2.3.0") };
+            Record { waiting: Some(waiting), ..Record::default() }.save(&mac.folder.updates()).unwrap();
+            change(&mac.new_app_path());
+            assert!(!mac.launch(RUNNING));
+            assert!(mac.folder.log().contains(why), "{}", mac.folder.log());
+            assert_eq!((version(&mac.app), mac.beside()), ("2.2.0".into(), vec![NAME.to_string()]));
+            let saved = mac.folder.saved();
+            assert_eq!((saved.tries.get("2.3.0"), saved.waiting), (Some(&1), None));
+            assert!(!mac.new_app_path().exists() && !mac.old().exists());
+        }
+    }
+
     #[test]
     fn something_in_the_way_is_left_alone() {
         let mac = Mac::new("mac-in-the-way");
@@ -868,11 +944,11 @@ esac"#;
         let ours = marks(&mac.app).unwrap();
         // Not there, and there but no bundle.
         for new in [mac.folder.updates().join("not-there"), mac.folder.put("a-file")] {
-            assert!(replace(&mac.app, ours, &new, Some(&mac.old()), &RealDisk, &mac.tools()).is_err());
+            assert!(replace(&mac.app, ours, &new, Some(&mac.old()), None, &RealDisk, &mac.tools()).is_err());
             assert_eq!((version(&mac.app), mac.beside(), mac.old().exists()), ("2.2.0".into(), vec![NAME.to_string()], false));
         }
         remove(&mac.app);
-        assert!(replace(&mac.app, ours, &mac.new_app(), Some(&mac.old()), &RealDisk, &mac.tools()).is_err());
+        assert!(replace(&mac.app, ours, &mac.new_app(), Some(&mac.old()), None, &RealDisk, &mac.tools()).is_err());
         assert!(mac.beside().is_empty());
     }
 
@@ -881,7 +957,7 @@ esac"#;
         let mac = Mac::new("mac-not-ours");
         let install = mac.install();
         let refused = |installed: &Installed, at: &str| {
-            assert!(installed.replace(&mac.new_app(), Some(&mac.old())).is_err());
+            assert!(installed.replace(&mac.new_app(), Some(&mac.old()), Some(&release("2.3.0"))).is_err());
             assert_eq!((version(&mac.app).as_str(), mac.beside(), mac.old().exists()), (at, vec![NAME.to_string()], false));
         };
         // Nobody asked, and it says it is another one.
@@ -980,8 +1056,8 @@ esac"#;
             (with(&team("Z9Z9Z9Z9Z9")), "signed by Z9Z9Z9Z9Z9 and this copy by A1B2C3D4E5"),
             (with(&team("not set")), "signed by nobody"),
             (with(&team("")), "names no team"),
-            (with(&|app| plist(app, "com.example.other", "Tangle Browser")), "com.example.other"),
-            (with(&|app| plist(app, ID, "../../../../bin/sh")), "no name for a program"),
+            (with(&|app| plist(app, "com.example.other", "Tangle Browser", NEWER)), "com.example.other"),
+            (with(&|app| plist(app, ID, "../../../../bin/sh", NEWER)), "no name for a program"),
             (with(&|app| fs::write(app.join("Contents/Info.plist"), "<plist>").unwrap()), "makes no sense"),
             (with(&|app| script(&app.join("Contents/MacOS/Tangle Browser"), "echo 2.2.0")), "it is 2.2.0 and not 2.3.0"),
             (with(&|app| script(&app.join("Contents/MacOS/Tangle Browser"), "echo too old >&2; exit 1")), "too old"),
@@ -1031,8 +1107,8 @@ esac"#;
             updater: &'a Updater,
         }
         impl Source for Closing<'_> {
-            fn latest(&self) -> Result<Release, String> {
-                Ok(release("2.3.0"))
+            fn latest(&self) -> Result<(Release, Signed), String> {
+                Ok((release("2.3.0"), sign(&release("2.3.0"))))
             }
             fn fetch(&self, _: &Release) -> Result<PathBuf, crate::update::fetch::Miss> {
                 Ok(self.mac.image(|top| make(&top.join(NAME), NEWER)))
@@ -1151,7 +1227,8 @@ esac"#;
             let plist = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
                  <key>CFBundleIdentifier</key><string>{ID}</string><key>CFBundlePackageType</key><string>APPL</string>\
-                 <key>CFBundleExecutable</key><string>Tangle Browser</string></dict></plist>\n"
+                 <key>CFBundleExecutable</key><string>Tangle Browser</string>\
+                 <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
             );
             fs::write(app.join("Contents/Info.plist"), plist).unwrap();
             tools.run("codesign", &["--force", "--sign", "-"].map(OsStr::new).into_iter().chain([app.as_os_str()]).collect::<Vec<_>>()).unwrap();
@@ -1170,7 +1247,7 @@ esac"#;
         let install = mac.install();
         let installed = Installed::new(&install, RUNNING);
         assert_eq!(installed.version(), Ok(RUNNING));
-        installed.replace(&ready, Some(&mac.old())).unwrap();
+        installed.replace(&ready, Some(&mac.old()), Some(&release("2.3.0"))).unwrap();
         assert_eq!(installed.version(), Ok(NEWER));
         assert_eq!(mac.beside(), [&hidden(), NAME]);
         // What was cloned is still what was signed.

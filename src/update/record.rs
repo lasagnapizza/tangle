@@ -6,7 +6,7 @@
 //! before anything that could crash. The decisions here only change the record.
 //! Moving files is somebody else's job.
 
-use super::manifest::{Release, Version};
+use super::manifest::{Release, Signed, Version};
 use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -38,6 +38,9 @@ pub struct Waiting {
     /// The AppImage, the extracted `.app` or `setup.exe`.
     pub file: PathBuf,
     pub since: u64,
+    /// Not in records from before this was kept.
+    #[serde(default)]
+    pub signed: Signed,
 }
 
 /// A switch that has not yet been seen to work.
@@ -315,7 +318,7 @@ mod tests {
 
     fn waiting(version: &str) -> Waiting {
         let release = Release { version: version.into(), name: "tangle".into(), size: 1, sha256: "0".repeat(64) };
-        Waiting { release, file: "tangle".into(), since: NOW }
+        Waiting { release, file: "tangle".into(), since: NOW, signed: Signed::default() }
     }
 
     /// A record with `version` downloaded and not yet installed.

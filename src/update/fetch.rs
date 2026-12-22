@@ -31,19 +31,25 @@ struct Pace {
 }
 /// 3 KB a second, over three minutes.
 const PACE: Pace = Pace { quiet: Duration::from_secs(60), least: 3 * 1024 * 180, stretch: Duration::from_secs(180) };
-/// Why there is no file.
+/// Why there is no file, or why it was not put in place.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Miss {
     /// The line, the disk or the server. Another time it may work.
     Later(String),
-    /// It arrived, and it is no good. Getting it again and again would cost
-    /// people their line for nothing.
+    /// The file is there, and it is no good. Getting it again and again would
+    /// cost people their line for nothing.
     Wrong(String),
 }
 
 impl From<String> for Miss {
     fn from(why: String) -> Miss {
         Miss::Later(why)
+    }
+}
+
+impl From<&str> for Miss {
+    fn from(why: &str) -> Miss {
+        Miss::Later(why.into())
     }
 }
 
@@ -54,7 +60,7 @@ impl std::fmt::Display for Miss {
     }
 }
 
-const NOT_SIGNED: &str = "the file is not the one that was signed";
+pub const NOT_SIGNED: &str = "the file is not the one that was signed";
 
 /// The list of a release at `url`, and its signature beside it.
 pub fn list(url: &str) -> Result<(String, String), String> {
@@ -284,19 +290,43 @@ fn content_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 /// took several goes is checked as a whole. An `Err` is a file that could not be
 /// read, which says nothing about what is in it.
 fn check(path: &Path, release: &Release) -> Result<bool, String> {
-    let mut file = File::open(path).map_err(disk)?;
-    let mut hasher = Sha256::new();
+    is_signed(File::open(path).map_err(disk)?, release)
+}
+
+/// The same for a file that is open, from where it is to its end.
+pub fn is_signed(file: File, release: &Release) -> Result<bool, String> {
+    let mut file = Hashed::new(file);
     let mut buffer = vec![0; 64 * 1024];
-    let mut size = 0;
-    loop {
-        let n = file.read(&mut buffer).map_err(disk)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-        size += n as u64;
+    while file.read(&mut buffer).map_err(disk)? > 0 {}
+    Ok(file.is(release))
+}
+
+/// Reads and hashes in one go, for a copy that is to be known to be the signed
+/// file without being read again.
+pub struct Hashed<R> {
+    from: R,
+    hasher: Sha256,
+    size: u64,
+}
+
+impl<R: Read> Hashed<R> {
+    pub fn new(from: R) -> Hashed<R> {
+        Hashed { from, hasher: Sha256::new(), size: 0 }
     }
-    Ok(size == release.size && hex(&hasher.finalize()) == release.sha256)
+
+    /// Whether what was read is the file of `release`.
+    pub fn is(self, release: &Release) -> bool {
+        self.size == release.size && hex(&self.hasher.finalize()) == release.sha256
+    }
+}
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.from.read(buffer)?;
+        self.hasher.update(&buffer[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

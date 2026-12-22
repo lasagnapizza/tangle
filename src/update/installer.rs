@@ -12,6 +12,8 @@
 
 use super::handover::{self, Asked};
 #[cfg(any(windows, test))]
+use super::{fetch::{self, Miss}, manifest::Release};
+#[cfg(any(windows, test))]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -160,31 +162,56 @@ fn hand_over(taken: &dyn Fn() -> bool, ended: &dyn Fn() -> Option<u32>, limit: D
     Ok(())
 }
 
+/// Opens the installer and sees that it is the signed file. On Windows nobody can
+/// write to it, delete it or put another in its place for as long as it is open.
+#[cfg(any(windows, test))]
+fn hold(file: &Path, signed: &Release) -> Result<std::fs::File, Miss> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Others may read it, which is all that starting it needs.
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let unread = |e| format!("{} can't be read: {e}", file.display());
+    let held = options.open(file).map_err(unread)?;
+    if fetch::is_signed(held.try_clone().map_err(unread)?, signed)? {
+        Ok(held)
+    } else {
+        Err(Miss::Wrong(fetch::NOT_SIGNED.into()))
+    }
+}
+
 /// Why the installer is not at work.
 #[cfg(windows)]
 pub enum NotStarted {
     /// Another one is.
     Busy,
-    Failed(String),
+    Failed(Miss),
 }
 
 #[cfg(windows)]
 impl From<String> for NotStarted {
     fn from(why: String) -> NotStarted {
-        NotStarted::Failed(why)
+        NotStarted::Failed(why.into())
     }
 }
 
-/// Starts the installer `file` on the copy in `folder`. It goes on once this
-/// process has ended, and with `relaunch` it opens Tangle at its end.
+/// Starts the installer `file`, which has to be that of `signed`, on the copy in
+/// `folder`. It goes on once this process has ended, and with `relaunch` it opens
+/// Tangle at its end.
 #[cfg(windows)]
-pub fn start(file: &Path, folder: &Path, updates: &Path, relaunch: bool) -> Result<(), NotStarted> {
+pub fn start(file: &Path, folder: &Path, updates: &Path, relaunch: bool, signed: &Release) -> Result<(), NotStarted> {
     // It runs in another folder than this process.
     let whole = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let (file, wanted) = (whole(file), whole(&wanted(updates)));
     if at_work() || any_setup() {
         return Err(NotStarted::Busy);
     }
+    // Until the installer has the mutex, and so has been read and started.
+    let _held = hold(&file, signed).map_err(NotStarted::Failed)?;
     // Of an earlier one that was cut short. From here on, whoever writes it has
     // seen the mutex.
     let _ = std::fs::remove_file(&wanted);
@@ -370,7 +397,7 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::check::tests::{Folder, NOW};
+    use crate::update::check::tests::{Folder, NOW, release_of};
     use std::cell::{Cell, RefCell};
 
     const LIMIT: Duration = Duration::from_secs(20);
@@ -396,6 +423,24 @@ mod tests {
         ];
         assert_eq!(installer_args(folder, wanted, false), always);
         assert_eq!(installer_args(folder, wanted, true), [&always[..], &["/relaunch=1"]].concat());
+    }
+
+    #[test]
+    fn only_the_signed_installer_is_started_and_it_stays_that_one() {
+        let folder = Folder::new("held");
+        let file = folder.put("setup.exe");
+        assert_eq!(hold(&file, &release_of("2.3.0", b"y")).err(), Some(Miss::Wrong(fetch::NOT_SIGNED.into())));
+        assert!(matches!(hold(&folder.updates().join("gone"), &release_of("2.3.0", b"x")), Err(Miss::Later(_))));
+        let held = hold(&file, &release_of("2.3.0", b"x")).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        #[cfg(windows)]
+        {
+            let other = folder.put("other.exe");
+            assert!(std::fs::OpenOptions::new().write(true).open(&file).is_err());
+            assert!(std::fs::rename(&other, &file).is_err() && std::fs::remove_file(&file).is_err());
+        }
+        drop(held);
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// Inno Setup reads its command line in its own way: quotes keep spaces

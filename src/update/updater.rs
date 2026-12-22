@@ -4,7 +4,7 @@
 use super::check::{RELEASES, Releases, Source, check, stays_until};
 use super::fetch::Miss;
 use super::install::{self, Install};
-use super::manifest::{Release, Version};
+use super::manifest::{Release, Signed, Version};
 use super::record::{self, Record};
 use super::switch::{self, Program};
 use super::{Note, Status, handover};
@@ -33,10 +33,10 @@ struct Watched<'a> {
 }
 
 impl Source for Watched<'_> {
-    fn latest(&self) -> Result<Release, String> {
+    fn latest(&self) -> Result<(Release, Signed), String> {
         let latest = self.source.latest();
         self.updater.log(&match &latest {
-            Ok(release) => format!("checked: the newest version is {}", release.version),
+            Ok((release, _)) => format!("checked: the newest version is {}", release.version),
             Err(why) => format!("could not check: {why}"),
         });
         latest

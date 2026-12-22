@@ -6,8 +6,9 @@
 //! replaced only if it is the running version: it can have been replaced since
 //! this process started, and then it is neither the old one nor ours to touch.
 
+use super::fetch::{Hashed, Miss, NOT_SIGNED};
 use super::install::{self, Install};
-use super::manifest::Version;
+use super::manifest::{self, Release, Version};
 use super::record::{Launch, Record, Waiting, log_in};
 use super::updater::{clear_leftovers, remove, waiting_version};
 #[cfg(windows)]
@@ -34,8 +35,13 @@ pub trait Program {
     /// put-back there is nothing to keep: what runs is the version that does not
     /// work, and it would overwrite the only good copy. When this fails, the
     /// installed copy is as it was. It does when `version` has not been asked, or
-    /// was not the running one, or the file is another by now.
-    fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String>;
+    /// was not the running one, or the file is another by now. It also does when
+    /// `new` is not the file of `signed`. There is no list for a put-back.
+    fn replace(&self, new: &Path, keep_old: Option<&Path>, signed: Option<&Release>) -> Result<(), Miss>;
+    /// Whose signature on a list counts.
+    fn keys(&self) -> Vec<&str> {
+        manifest::keys()
+    }
     /// Whether an installer does the replacing, once this process has ended. It
     /// keeps nothing of the old version, and opens Tangle itself.
     fn by_installer(&self) -> bool {
@@ -75,6 +81,7 @@ pub struct Installed<'a> {
     our_bundle: Cell<Option<Marks>>,
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     pub tools: Tools<'a>,
+    pub keys: Vec<&'a str>,
 }
 
 impl Installed<'_> {
@@ -90,6 +97,7 @@ impl Installed<'_> {
             our_bundle: Cell::new(None),
             #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
             tools: Tools::OF_THE_SYSTEM,
+            keys: manifest::keys(),
         }
     }
 }
@@ -123,21 +131,22 @@ impl Program for Installed<'_> {
         }
     }
 
-    fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+    fn replace(&self, new: &Path, keep_old: Option<&Path>, signed: Option<&Release>) -> Result<(), Miss> {
         match self.install {
             #[cfg(target_os = "linux")]
             Install::AppImage(file) => {
-                replace_file(file, self.ours.get().ok_or(UNKNOWN)?, new, keep_old)
+                replace_file(file, self.ours.get().ok_or(UNKNOWN)?, new, keep_old, signed)
             }
             #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
             Install::Mac(app) => {
                 let ours = self.our_bundle.get().ok_or(UNKNOWN)?;
-                bundle::replace(app, ours, new, keep_old, &RealDisk, &self.tools)
+                bundle::replace(app, ours, new, keep_old, signed, &RealDisk, &self.tools)
             }
             #[cfg(windows)]
             Install::Windows(folder) => {
                 let updates = super::record::dir();
-                let started = installer::start(new, folder, &updates, self.restart.get());
+                let signed = signed.ok_or("there is no signed list for it")?;
+                let started = installer::start(new, folder, &updates, self.restart.get(), signed);
                 match started {
                     Ok(()) => {
                         self.restart.set(false);
@@ -157,10 +166,14 @@ impl Program for Installed<'_> {
                 }
             }
             _ => {
-                let _ = (new, keep_old);
+                let _ = (new, keep_old, signed);
                 Err("not on this system".into())
             }
         }
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.keys.clone()
     }
 
     fn by_installer(&self) -> bool {
@@ -276,19 +289,47 @@ pub fn tidy(install: &Install) {
 /// Moves the files for a switch that `record` has begun. The way back goes on
 /// record first: a new version that doesn't start can only be undone by a
 /// record from before it.
+///
+/// What waits was good when it arrived, but that can be days ago, in a folder
+/// that other programs can write to. So everything is asked of the signed list
+/// again. A file that is not the signed one goes, and the try stays counted.
 pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, program: &dyn Program) -> Result<(), String> {
+    if !waiting.signed.is_kept() {
+        // Downloaded by a Tangle that didn't keep the list. Nobody is at fault.
+        record.not_begun();
+        record.last_try = 0;
+        throw_away(dir, record, waiting);
+        return Err("its signed list was not kept, so it is to be fetched again".into());
+    }
+    let signed = waiting.signed.read(&program.keys()).ok().filter(|signed| *signed == waiting.release);
+    let Some(signed) = signed else {
+        throw_away(dir, record, waiting);
+        return Err("it is not what the signed list says".into());
+    };
+
     let old = (!program.by_installer()).then(|| dir.join("old"));
     if let Some(attempt) = &mut record.attempt {
         attempt.old = old.clone();
     }
     record.save(dir).map_err(|e| format!("could not save the record: {e}"))?;
-    program.replace(&waiting.file, old.as_deref()).inspect_err(|_| {
-        if program.never_began() {
-            record.not_begun();
-            // Should this fail, it only stays counted.
-            let _ = record.save(dir);
-        }
-    })
+    let put = program.replace(&waiting.file, old.as_deref(), Some(&signed));
+    if let Err(Miss::Wrong(_)) = &put {
+        throw_away(dir, record, waiting);
+    } else if put.is_err() && program.never_began() {
+        record.not_begun();
+        // Should this fail, it only stays counted.
+        let _ = record.save(dir);
+    }
+    put.map_err(|why| why.to_string())
+}
+
+/// Deletes what was waiting, once the record no longer names it. The switch to it
+/// is over, and nothing has moved.
+fn throw_away(dir: &Path, record: &mut Record, waiting: &Waiting) {
+    (record.waiting, record.attempt) = (None, None);
+    if record.save(dir).is_ok() {
+        remove(&waiting.file);
+    }
 }
 
 /// What a launch does about updates before it opens, for a copy that updates
@@ -397,7 +438,7 @@ pub fn settle(
             closing(true);
             let old = attempt.old.ok_or_else(|| "it was not kept".to_string());
             let put = old.and_then(|old| {
-                program.replace(&old, None)?;
+                program.replace(&old, None, None).map_err(|why| why.to_string())?;
                 // Once is enough. Should the one put back be no better, it
                 // would be put back at every launch, for ever.
                 record.attempt = None;
@@ -422,7 +463,13 @@ pub fn settle(
 }
 
 #[cfg(target_os = "linux")]
-fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+fn replace_file(
+    file: &Path,
+    ours: Stamp,
+    new: &Path,
+    keep_old: Option<&Path>,
+    signed: Option<&Release>,
+) -> Result<(), Miss> {
     // Through a link to what it points at, or the link would be replaced and
     // the program behind it stay old. It also has to exist.
     let file = file.canonicalize().map_err(|e| format!("{} can't be found: {e}", file.display()))?;
@@ -435,12 +482,12 @@ fn replace_file(file: &Path, ours: Stamp, new: &Path, keep_old: Option<&Path>) -
         return Err(CHANGED.into());
     }
     if !new.is_file() {
-        return Err(format!("{} is not there", new.display()));
+        return Err(format!("{} is not there", new.display()).into());
     }
     if let Some(keep) = keep_old {
         keep_whole(keep, |to| copy(&mut old, to, &permissions))?;
     }
-    let put = put_over(&file, ours, new, &permissions);
+    let put = put_over(&file, ours, new, signed, &permissions);
     // Of no use when nothing was replaced, and the disk may be full.
     if put.is_err()
         && let Some(keep) = keep_old
@@ -476,15 +523,25 @@ fn unfinished(old: &Path) -> PathBuf {
 #[cfg(unix)]
 pub const CHANGED: &str = "the installed one was replaced meanwhile";
 
-/// Puts a copy of `new` at `file` in one step, or leaves `file` as it is.
+/// Puts a copy of `new` at `file` in one step, or leaves `file` as it is. The
+/// bytes that are copied are the ones that are checked.
 #[cfg(target_os = "linux")]
-fn put_over(file: &Path, ours: Stamp, new: &Path, permissions: &fs::Permissions) -> Result<(), String> {
+fn put_over(
+    file: &Path,
+    ours: Stamp,
+    new: &Path,
+    signed: Option<&Release>,
+    permissions: &fs::Permissions,
+) -> Result<(), Miss> {
     let beside = beside(file);
-    let mut new = fs::File::open(new).map_err(|e| format!("{} can't be read: {e}", new.display()))?;
+    let new = fs::File::open(new).map_err(|e| format!("{} can't be read: {e}", new.display()))?;
+    let mut new = Hashed::new(new);
     copy(&mut new, &beside, permissions)?;
     // Copying takes seconds. What is left between this and the rename does not.
-    let put = if Stamp::of(fs::metadata(file)) == Some(ours) {
-        fs::rename(&beside, file).map_err(|e| format!("could not put it at {}: {e}", file.display()))
+    let put = if signed.is_some_and(|signed| !new.is(signed)) {
+        Err(Miss::Wrong(NOT_SIGNED.into()))
+    } else if Stamp::of(fs::metadata(file)) == Some(ours) {
+        fs::rename(&beside, file).map_err(|e| format!("could not put it at {}: {e}", file.display()).into())
     } else {
         Err(CHANGED.into())
     };
@@ -595,7 +652,7 @@ fn close_the_rest() {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING};
+    use crate::update::check::tests::{Folder, NEWER, NOW, RUNNING, key, release_of, sign};
     use crate::update::Status;
     use crate::update::record::{Attempt, Record};
     use crate::update::updater::Updater;
@@ -607,6 +664,10 @@ mod tests {
     struct Apps {
         folder: Folder,
         target: PathBuf,
+    }
+
+    fn installed(install: &Install, running: Version) -> Installed<'_> {
+        Installed { keys: vec![key()], ..Installed::new(install, running) }
     }
 
     fn says(version: impl std::fmt::Display) -> String {
@@ -647,10 +708,14 @@ mod tests {
             file
         }
 
+        fn waiting(&self) -> Waiting {
+            let release = release_of("2.3.0", says(NEWER).as_bytes());
+            Waiting { file: self.new_file(), since: NOW, signed: sign(&release), release }
+        }
+
         /// The same, on record.
         fn waits(&self) {
-            let waiting = Waiting { file: self.new_file(), ..self.folder.waiting("2.3.0") };
-            write(&waiting.file, &says(NEWER));
+            let waiting = self.waiting();
             Record { waiting: Some(waiting), ..Record::default() }.save(&self.folder.updates()).unwrap();
         }
 
@@ -660,17 +725,18 @@ mod tests {
         }
 
         /// Asks and replaces, as every caller does.
-        fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
+        fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), Miss> {
             let install = self.install();
-            let program = Installed::new(&install, RUNNING);
+            let program = installed(&install, RUNNING);
             program.version()?;
-            program.replace(new, keep_old)
+            let signed = keep_old.map(|_| release_of("2.3.0", says(NEWER).as_bytes()));
+            program.replace(new, keep_old, signed.as_ref())
         }
 
         /// A launch of `running` from this path. True when it hands over.
         fn launch(&self, running: Version) -> bool {
             let install = self.install();
-            settle(&self.folder.updates(), &install, running, true, &Installed::new(&install, running), &|_| {}, NOW)
+            settle(&self.folder.updates(), &install, running, true, &installed(&install, running), &|_| {}, NOW)
         }
 
         /// What a person who starts it gets: launches until one stays. None of
@@ -727,8 +793,14 @@ mod tests {
             self.version.clone()
         }
 
-        fn replace(&self, new: &Path, keep_old: Option<&Path>) -> Result<(), String> {
-            (self.replace)(new, keep_old)
+        fn replace(&self, new: &Path, keep_old: Option<&Path>, signed: Option<&Release>) -> Result<(), Miss> {
+            // A switch, unlike a put-back, always says what it has to be.
+            assert_eq!(signed.is_some(), keep_old.is_some() || self.by_installer);
+            (self.replace)(new, keep_old).map_err(Miss::Later)
+        }
+
+        fn keys(&self) -> Vec<&str> {
+            vec![key()]
         }
 
         fn by_installer(&self) -> bool {
@@ -812,7 +884,7 @@ mod tests {
         let link = apps.folder.updates().with_file_name("link");
         std::os::unix::fs::symlink(apps.folder.updates(), &link).unwrap();
         let install = apps.install();
-        assert!(settle(&link, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, NOW));
+        assert!(settle(&link, &install, RUNNING, true, &installed(&install, RUNNING), &|_| {}, NOW));
         assert_eq!([apps.start(), apps.start(), apps.start()], [NEWER, NEWER, RUNNING]);
         assert_eq!(apps.target(), says(RUNNING));
     }
@@ -902,21 +974,21 @@ mod tests {
         let new = apps.new_file();
 
         // Nobody asked, it is another one, it doesn't say, it changed since.
-        assert!(Installed::new(&install, RUNNING).replace(&new, Some(&apps.old())).is_err());
+        assert!(installed(&install, RUNNING).replace(&new, Some(&apps.old()), None).is_err());
         for other in [says(NEWER), "#!/bin/sh\nexit 1\n".into()] {
             write(&apps.target, &other);
-            let program = Installed::new(&install, RUNNING);
+            let program = installed(&install, RUNNING);
             let _ = program.version();
-            assert!(program.replace(&new, Some(&apps.old())).is_err());
+            assert!(program.replace(&new, Some(&apps.old()), None).is_err());
             assert_eq!((apps.target(), apps.old().exists()), (other, false));
         }
         write(&apps.target, &says(RUNNING));
-        let program = Installed::new(&install, RUNNING);
+        let program = installed(&install, RUNNING);
         assert_eq!(program.version(), Ok(RUNNING));
         let by_hand = apps.target.with_file_name("by-hand");
         write(&by_hand, &says(NEWER));
         fs::rename(&by_hand, &apps.target).unwrap();
-        assert!(program.replace(&new, Some(&apps.old())).is_err());
+        assert!(program.replace(&new, Some(&apps.old()), None).is_err());
         assert_eq!((apps.target(), apps.old().exists()), (says(NEWER), false));
     }
 
@@ -947,7 +1019,7 @@ mod tests {
             let before = apps.record();
             if quitting {
                 let install = apps.install();
-                updater.switch(&Installed::new(&install, RUNNING), NOW);
+                updater.switch(&installed(&install, RUNNING), NOW);
             } else {
                 assert!(apps.launch(RUNNING));
             }
@@ -1025,7 +1097,7 @@ mod tests {
                 let waiting = Some(apps.folder.waiting("2.4.0"));
                 Record { waiting, attempt: Some(apps.attempt(NEWER, starts)), ..Record::default() }.save(&updates).unwrap();
                 let before = apps.record();
-                assert!(!settle(&updates, &install, running, true, &Installed::new(&install, running), &|_| {}, NOW));
+                assert!(!settle(&updates, &install, running, true, &installed(&install, running), &|_| {}, NOW));
                 assert_eq!(apps.record(), before, "{running}");
 
                 let updater = Updater::new(updates.clone(), install.clone(), running, true, NOW, Box::new(|| {}));
@@ -1044,11 +1116,9 @@ mod tests {
         // A copy that was deleted must not hold up the others for ever.
         write(&other, &says(RUNNING));
         write(&apps.target, &says(NEWER));
-        let waiting = Waiting { file: apps.new_file(), ..apps.folder.waiting("2.3.0") };
-        write(&waiting.file, &says(NEWER));
-        Record { waiting: Some(waiting), attempt: Some(apps.attempt(NEWER, 1)), ..Record::default() }.save(&updates).unwrap();
+        Record { waiting: Some(apps.waiting()), attempt: Some(apps.attempt(NEWER, 1)), ..Record::default() }.save(&updates).unwrap();
         fs::remove_file(&apps.target).unwrap();
-        assert!(settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, NOW));
+        assert!(settle(&updates, &install, RUNNING, true, &installed(&install, RUNNING), &|_| {}, NOW));
         assert_eq!(fs::read_to_string(&other).unwrap(), says(NEWER));
     }
 
@@ -1062,14 +1132,14 @@ mod tests {
             apps.waits();
             let updates = apps.folder.updates();
             let first = apps.install();
-            apps.folder.updater().switch(&Installed::new(&first, RUNNING), NOW);
+            apps.folder.updater().switch(&installed(&first, RUNNING), NOW);
             assert_eq!(apps.target(), says(NEWER), "{}", apps.folder.log());
 
             let other = apps.target.with_file_name("Other.AppImage");
             write(&other, &says(RUNNING));
             let install = Install::AppImage(other.clone());
             let open = |now| {
-                assert!(!settle(&updates, &install, RUNNING, true, &Installed::new(&install, RUNNING), &|_| {}, now));
+                assert!(!settle(&updates, &install, RUNNING, true, &installed(&install, RUNNING), &|_| {}, now));
                 let updater = Updater::new(updates.clone(), install.clone(), RUNNING, true, now, Box::new(|| {}));
                 updater.first_frame();
                 updater
@@ -1081,12 +1151,12 @@ mod tests {
                 // Nothing would come of it, so nothing is promised.
                 assert_eq!((updater.status(), updater.note(now)), (Status::Held(NEWER), None), "{day}");
                 if !stays_open {
-                    updater.switch(&Installed::new(&install, RUNNING), now);
+                    updater.switch(&installed(&install, RUNNING), now);
                 }
                 assert_eq!(fs::read_to_string(&other).unwrap(), says(RUNNING), "{day}");
                 assert_eq!(fs::read_to_string(apps.old()).unwrap(), says(RUNNING), "{day}");
             }
-            let program = Installed::new(&install, RUNNING);
+            let program = installed(&install, RUNNING);
             if stays_open {
                 updater.switch(&program, NOW + 7 * DAY);
             } else {
@@ -1142,6 +1212,73 @@ mod tests {
         fs::create_dir(apps.folder.updates().join("record.json")).unwrap();
         let program = Fake::new(|_, _| panic!("moved"));
         assert!(switch(&apps.folder.updates(), &mut record, &waiting, &program).is_err());
+    }
+
+    /// It can wait for days, in a folder that other programs can write to.
+    #[test]
+    fn a_file_that_was_changed_while_it_waited_is_not_installed() {
+        for quitting in [true, false] {
+            let apps = Apps::holding_old("changed");
+            let install = apps.install();
+            for tries in 1..=3 {
+                apps.waits();
+                Record { tries: [("2.3.0".to_string(), tries - 1)].into(), ..apps.folder.saved() }
+                    .save(&apps.folder.updates())
+                    .unwrap();
+                write(&apps.folder.updates().join("2.3.0"), &says("6.6.6"));
+                if quitting {
+                    apps.folder.updater().switch(&installed(&install, RUNNING), NOW);
+                } else {
+                    assert!(!apps.launch(RUNNING));
+                }
+                assert_eq!((apps.target(), apps.names().len()), (says(RUNNING), 1));
+                assert!(apps.folder.log().contains("not the one that was signed"), "{}", apps.folder.log());
+                let saved = apps.folder.saved();
+                assert_eq!((saved.tries.get("2.3.0"), saved.waiting, saved.attempt), (Some(&tries), None, None));
+                assert_eq!(apps.folder.names(), ["log.txt", "record.json"]);
+            }
+            assert!(apps.folder.saved().given_up("2.3.0"));
+        }
+    }
+
+    /// The record can be written to by others just as well as the file.
+    #[test]
+    fn what_waits_has_to_be_what_the_signed_list_says() {
+        let apps = Apps::holding_old("list");
+        let install = apps.install();
+        let good = apps.waiting();
+        let other = release_of("2.3.0", b"another");
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
+        let by_another = minisign::sign(Some(&pair.pk), &pair.sk, good.signed.list.as_bytes(), None, None).unwrap();
+        let mut forged = good.signed.clone();
+        forged.signature = by_another.into_string();
+        for waiting in [
+            Waiting { release: other.clone(), ..good.clone() },
+            Waiting { signed: sign(&other), ..good.clone() },
+            Waiting { signed: forged, ..good.clone() },
+        ] {
+            apps.new_file();
+            Record { waiting: Some(waiting), ..Record::default() }.save(&apps.folder.updates()).unwrap();
+            apps.folder.updater().switch(&installed(&install, RUNNING), NOW);
+            let saved = apps.folder.saved();
+            assert_eq!((saved.tries.get("2.3.0"), saved.waiting, saved.attempt), (Some(&1), None, None));
+            assert_eq!((apps.target(), apps.folder.names().len()), (says(RUNNING), 2), "{}", apps.folder.log());
+        }
+    }
+
+    #[test]
+    fn one_without_its_list_is_fetched_again() {
+        let apps = Apps::holding_old("no-list");
+        // As an earlier Tangle wrote it.
+        let waiting = Waiting { signed: Default::default(), ..apps.waiting() };
+        Record { waiting: Some(waiting), last_try: NOW, last_ok: NOW, ..Record::default() }
+            .save(&apps.folder.updates())
+            .unwrap();
+        assert!(!apps.launch(RUNNING));
+        let saved = apps.folder.saved();
+        assert_eq!((apps.target(), saved.tries.len(), &saved.waiting, &saved.attempt), (says(RUNNING), 0, &None, &None));
+        assert!(saved.due(NOW));
+        assert_eq!(apps.folder.names(), ["log.txt", "record.json"]);
     }
 
     /// The whole way there and back, one launch after another.

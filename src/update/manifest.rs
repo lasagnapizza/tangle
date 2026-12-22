@@ -55,6 +55,26 @@ pub struct Release {
     pub sha256: String,
 }
 
+/// A list as it came, with its signature, kept for as long as its file waits to be
+/// installed: what is true of the file is read from here again right before.
+#[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
+pub struct Signed {
+    pub list: String,
+    pub signature: String,
+}
+
+impl Signed {
+    /// What it says for this system, if one of `keys` signed it.
+    pub fn read(&self, keys: &[&str]) -> Result<Release, Refusal> {
+        read(self.list.as_bytes(), &self.signature, keys, system())
+    }
+
+    /// Whether there is one at all.
+    pub fn is_kept(&self) -> bool {
+        *self != Signed::default()
+    }
+}
+
 /// Why a release is not taken.
 #[derive(PartialEq, Debug)]
 pub enum Refusal {

@@ -4,7 +4,7 @@
 //! Whose record it is and what becomes of the files is `updater`'s business.
 
 use super::install::{self, Install};
-use super::manifest::{self, Refusal, Release, Version};
+use super::manifest::{Refusal, Release, Signed, Version};
 use super::record::{Record, Waiting};
 use super::updater::Updater;
 use super::fetch::Miss;
@@ -25,8 +25,8 @@ pub const RELEASES: &str = "https://github.com/lasagnapizza/tangle/releases";
 
 /// Where releases come from, so that a test can say what is there.
 pub(super) trait Source {
-    /// The newest release, its signature checked.
-    fn latest(&self) -> Result<Release, String>;
+    /// The newest release, its signature checked, and the list that says so.
+    fn latest(&self) -> Result<(Release, Signed), String>;
     /// Downloads it.
     fn fetch(&self, release: &Release) -> Result<PathBuf, Miss>;
     /// Makes what was downloaded ready to be switched to, and sees that it runs
@@ -43,16 +43,15 @@ pub(super) struct Releases<'a> {
 }
 
 impl Source for Releases<'_> {
-    fn latest(&self) -> Result<Release, String> {
-        let (json, signature) = fetch::list(&format!("{}/latest/download/update.json", self.base))?;
-        manifest::read(json.as_bytes(), &signature, &self.keys, manifest::system()).map_err(|refusal| {
-            let why = match refusal {
-                Refusal::Signature => "the list is not signed by a known key",
-                Refusal::Unreadable => "the list makes no sense",
-                Refusal::NotForThisSystem => "the release has nothing for this system",
-            };
-            why.into()
-        })
+    fn latest(&self) -> Result<(Release, Signed), String> {
+        let (list, signature) = fetch::list(&format!("{}/latest/download/update.json", self.base))?;
+        let signed = Signed { list, signature };
+        let release = signed.read(&self.keys).map_err(|refusal| match refusal {
+            Refusal::Signature => "the list is not signed by a known key",
+            Refusal::Unreadable => "the list makes no sense",
+            Refusal::NotForThisSystem => "the release has nothing for this system",
+        })?;
+        Ok((release, signed))
     }
 
     fn fetch(&self, release: &Release) -> Result<PathBuf, Miss> {
@@ -260,7 +259,7 @@ fn look(
     now: u64,
     source: &dyn Source,
 ) -> Result<Status, String> {
-    let release = source.latest()?;
+    let (release, signed) = source.latest()?;
     let version: Version = release.version.parse().map_err(|()| "the version makes no sense")?;
     record.newest = release.version.clone();
 
@@ -281,7 +280,14 @@ fn look(
         return Ok(status);
     }
 
-    if record.waiting.as_ref().is_some_and(|waiting| waiting.release == release && waiting.file.exists()) {
+    if let Some(waiting) = &mut record.waiting
+        && waiting.release == release
+        && waiting.file.exists()
+    {
+        // From a Tangle that didn't keep the list yet.
+        if !waiting.signed.is_kept() {
+            waiting.signed = signed;
+        }
         record.partial = false;
         return Ok(Status::Ready(version));
     }
@@ -304,7 +310,7 @@ fn look(
         }
     };
     record.partial = false;
-    record.waiting = Some(Waiting { release, file, since: now });
+    record.waiting = Some(Waiting { release, file, since: now, signed });
     Ok(Status::Ready(version))
 }
 
@@ -321,6 +327,7 @@ pub(super) fn stays_until(waiting: &Waiting, release: &Release) -> bool {
 pub(super) mod tests {
     use super::*;
     use crate::update::install::Stuck;
+    use crate::update::manifest;
     use std::cell::Cell;
     use std::io::{BufRead, BufReader, Write};
 
@@ -362,7 +369,8 @@ pub(super) mod tests {
 
         /// `version` downloaded an hour ago.
         pub fn waiting(&self, version: &str) -> Waiting {
-            Waiting { release: release(version), file: self.put(version), since: NOW - HOUR }
+            let release = release(version);
+            Waiting { signed: sign(&release), release, file: self.put(version), since: NOW - HOUR }
         }
 
         /// An updater that finds `version` downloaded.
@@ -398,6 +406,35 @@ pub(super) mod tests {
         Release { version: version.into(), name: "app".into(), size: 200, sha256: "0".repeat(64) }
     }
 
+    /// The release that a file with these bytes is.
+    pub fn release_of(version: &str, bytes: &[u8]) -> Release {
+        use sha2::Digest;
+        let sha256 = sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        Release { size: bytes.len() as u64, sha256, ..release(version) }
+    }
+
+    fn pair() -> &'static minisign::KeyPair {
+        static PAIR: std::sync::OnceLock<minisign::KeyPair> = std::sync::OnceLock::new();
+        PAIR.get_or_init(|| {
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap()
+        })
+    }
+
+    /// The one that every copy in a test trusts.
+    pub fn key() -> &'static str {
+        static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| pair().pk.to_base64())
+    }
+
+    /// The signed list of a release that has only this one file.
+    pub fn sign(release: &Release) -> Signed {
+        let Release { version, name, size, sha256 } = release;
+        let file = serde_json::json!({ "name": name, "size": size, "sha256": sha256 });
+        let list = serde_json::json!({ "version": version, "files": { manifest::system(): file } }).to_string();
+        let signature = minisign::sign(Some(&pair().pk), &pair().sk, list.as_bytes(), None, None).unwrap();
+        Signed { list, signature: signature.into_string() }
+    }
+
     pub type Fetch<'a> = Box<dyn Fn(&Release) -> Result<PathBuf, String> + 'a>;
 
     /// Answers with what a test says, and counts the downloads.
@@ -425,8 +462,8 @@ pub(super) mod tests {
     }
 
     impl Source for Fake<'_> {
-        fn latest(&self) -> Result<Release, String> {
-            self.latest.clone()
+        fn latest(&self) -> Result<(Release, Signed), String> {
+            self.latest.clone().map(|release| (release.clone(), sign(&release)))
         }
 
         fn fetch(&self, release: &Release) -> Result<PathBuf, Miss> {
@@ -461,7 +498,9 @@ pub(super) mod tests {
         let status = check(&mut record, &folder.install(), RUNNING, NOW, &Fake::good(&folder, "2.3.0"));
         assert_eq!(status, Status::Ready(NEWER));
         let file = folder.updates().join("2.3.0");
-        assert_eq!(record.waiting, Some(Waiting { release: release("2.3.0"), file, since: NOW }));
+        let waiting = record.waiting.unwrap();
+        assert_eq!((&waiting.release, &waiting.file, waiting.since), (&release("2.3.0"), &file, NOW));
+        assert_eq!(waiting.signed.read(&[key()]), Ok(release("2.3.0")));
         assert_eq!((record.last_ok, record.partial), (NOW, false));
     }
 
@@ -508,6 +547,11 @@ pub(super) mod tests {
         assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Ready(NEWER));
         assert_eq!(source.fetched.get(), 0);
         assert_eq!(record.waiting, Some(waiting.clone()));
+
+        // One from a Tangle that didn't keep the list is good once that is there.
+        record.waiting.as_mut().unwrap().signed = Signed::default();
+        assert_eq!(check(&mut record, &folder.install(), RUNNING, NOW, &source), Status::Ready(NEWER));
+        assert_eq!((source.fetched.get(), record.waiting.as_ref().unwrap().signed.is_kept()), (0, true));
 
         // The same version with another file in it is another release.
         let source = Fake { latest: Ok(Release { size: 300, ..release("2.3.0") }), ..Fake::good(&folder, "2.3.0") };
@@ -603,17 +647,9 @@ pub(super) mod tests {
     const BODY: &[u8] = b"#!/bin/sh\necho 2.3.0\n";
 
     /// Serves a signed release of 2.3.0 whose file is `BODY`, but gives out
-    /// `file`. Returns the address and the key.
-    fn publish(file: &'static [u8]) -> (String, String) {
-        const SHA: &str = "4288c6f6d05e32ebdfdc0f6abefcc4921e34999b8ac4c41420d972f8bfeb29cc";
-        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
-        let list = format!(
-            r#"{{"version":"2.3.0","files":{{"{}":{{"name":"app","size":{},"sha256":"{SHA}"}}}}}}"#,
-            manifest::system(),
-            BODY.len()
-        );
-        let signature = minisign::sign(Some(&pair.pk), &pair.sk, list.as_bytes(), None, None).unwrap().into_string();
-
+    /// `file`. Returns the address.
+    fn publish(file: &'static [u8]) -> String {
+        let Signed { list, signature } = sign(&release_of("2.3.0", BODY));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -632,19 +668,19 @@ pub(super) mod tests {
                 let _ = stream.write_all(body);
             }
         });
-        (base, pair.pk.to_base64())
+        base
     }
 
     #[test]
     fn a_signed_release_is_found_and_fetched() {
-        let (base, key) = publish(BODY);
+        let base = publish(BODY);
         let folder = Folder::new("real");
         let updater = folder.updater();
         let mut source = Releases { base: &base, keys: vec![], updater: &updater, generation: 0 };
         updater.turn(0, &source, &|| NOW);
         assert_eq!(updater.status(), Status::Failed { last_ok: 0 });
 
-        source.keys = vec![&key];
+        source.keys = vec![key()];
         updater.turn(0, &source, &|| NOW);
         assert_eq!(updater.status(), Status::Ready(NEWER));
         let file = folder.saved().waiting.unwrap().file;
@@ -659,10 +695,10 @@ pub(super) mod tests {
     #[test]
     fn a_file_with_the_wrong_bytes_ends_in_giving_up() {
         // As long as the right one, or it would be turned down unread.
-        let (base, key) = publish(b"#!/bin/sh\necho 6.6.6\n");
+        let base = publish(b"#!/bin/sh\necho 6.6.6\n");
         let folder = Folder::new("wrong-bytes");
         let updater = folder.updater();
-        let source = Releases { base: &base, keys: vec![&key], updater: &updater, generation: 0 };
+        let source = Releases { base: &base, keys: vec![key()], updater: &updater, generation: 0 };
         for tries in 1..=3 {
             updater.turn(0, &source, &|| NOW);
             let saved = folder.saved();

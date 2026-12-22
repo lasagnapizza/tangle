@@ -16,7 +16,12 @@ Then, on Linux:
 ./run.sh --release        # optimized build
 ./install.sh              # build and install for your user
 ./install.sh --uninstall  # remove it (your boards stay)
+./update.sh               # move to the newest release and install it
 ```
+
+`./update.sh` stops if anything in the tree was changed. It runs
+`export-cef-dir` when the release needs another Chromium, and passes its
+arguments and `PREFIX` on to `./install.sh`. If it fails halfway, run it again.
 
 On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
 `packaging/macos.sh` build the app into `dist/`.

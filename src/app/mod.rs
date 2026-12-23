@@ -1030,7 +1030,7 @@ impl eframe::App for Tangle {
 /// The last look at a new version before the switch takes a moment, and a window
 /// that is still on the screen meanwhile looks stuck. So nothing may delay it.
 ///
-/// True if no window is open any more. After Cmd+Q winit has closed them, and the
+/// True if no window is visible any more. After Cmd+Q winit has closed them, and the
 /// program ends without going back to `main`.
 #[cfg(target_os = "macos")]
 fn ready_windows_to_go() -> bool {

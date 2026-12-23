@@ -93,7 +93,8 @@ Whoever gets a file signed can run it on everybody's computer. Two settings on
 GitHub guard that:
 
 - Settings, Environments, New environment, `release`. Tick "Required reviewers"
-  and add yourself. Under "Deployment branches and tags" choose "Selected branches
+  and add yourself. Leave "Prevent self-review" off if nobody else is on the
+  list, or no release can be agreed to. Under "Deployment branches and tags" choose "Selected branches
   and tags" and add one rule, for tags: `v*`. The two secrets go in here.
 - Settings, Rules, Rulesets, New tag ruleset. Make it active for tags that match
   `v*`, tick "Restrict creations", "Restrict updates" and "Restrict deletions", and

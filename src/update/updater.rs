@@ -205,7 +205,13 @@ impl Updater {
             // On disk now, since whoever has Tangle open for a minute at a time
             // may never see one end.
             state.checking = true;
-            state.record.last_try = clock();
+            let (now, record) = (clock(), &mut state.record);
+            // Closed for a month, with nothing that failed before that: the month
+            // without a check that worked begins here.
+            if record.last_try <= record.last_ok && now.saturating_sub(record.last_ok.max(record.watching_since)) >= STALE {
+                record.watching_since = now;
+            }
+            record.last_try = now;
             state.record.under_way = true;
             self.save(&state.record);
             state.record.clone()
@@ -1026,9 +1032,30 @@ mod tests {
         let record = Record { last_ok: long_ago, last_try: long_ago, watching_since: long_ago, ..Record::default() };
         record.save(&folder.updates()).unwrap();
         let updater = folder.updater();
-        assert_eq!(updater.note(NOW), None);
-        turn(&updater, &Fake::unreachable());
-        assert_eq!(updater.note(NOW), Some(Note::Stale));
+        for (days, note) in [(0, None), (29, None), (30, Some(Note::Stale))] {
+            let now = NOW + days * DAY;
+            assert_eq!(updater.note(now), None);
+            updater.turn(0, &Fake::unreachable(), &|| now);
+            assert_eq!(updater.note(now), note, "{days}");
+        }
+    }
+
+    #[test]
+    fn a_check_cut_short_after_a_month_away_is_not_stale() {
+        let folder = Folder::new("cut-short-after-a-month");
+        let long_ago = NOW - 40 * DAY;
+        let record = Record { last_ok: long_ago, last_try: long_ago, watching_since: long_ago, ..Record::default() };
+        record.save(&folder.updates()).unwrap();
+        // It quits while the new version arrives, and that is what's on disk.
+        let cut_short = Cell::new(None);
+        let source = Fake::new("2.3.0", |_| {
+            cut_short.set(Some(folder.saved()));
+            Err("cut off".into())
+        });
+        turn(&folder.updater(), &source);
+        cut_short.take().unwrap().save(&folder.updates()).unwrap();
+
+        assert_eq!(folder.updater().note(NOW + HOUR), None);
     }
 
     #[test]

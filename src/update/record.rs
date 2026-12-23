@@ -104,8 +104,8 @@ pub struct Record {
     pub under_way: bool,
     /// When a check last worked, 0 if none ever has.
     pub last_ok: u64,
-    /// Since when this copy has been looking: its first run, or the last time
-    /// updates were turned on. Not having heard of a release for a month only
+    /// Since when this copy has been looking: its first run, the last time
+    /// updates were turned on, or its return from a month of being closed. Not having heard of a release for a month only
     /// means something from here on.
     pub watching_since: u64,
     pub waiting: Option<Waiting>,

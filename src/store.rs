@@ -280,7 +280,9 @@ pub fn new_board_id() -> u64 {
 fn new_board_id_in(data: &std::path::Path) -> u64 {
     let names = ["boards", "thumbs"].into_iter().filter_map(|sub| std::fs::read_dir(data.join(sub)).ok());
     let ids = names.flatten().flatten().filter_map(|e| e.path().file_stem()?.to_str()?.parse::<u64>().ok());
-    ids.max().unwrap_or(0) + 1
+    let ids: std::collections::HashSet<u64> = ids.collect();
+    let next = ids.iter().max().map_or(Some(1), |last| last.checked_add(1));
+    next.or_else(|| (1..).find(|id| !ids.contains(id))).expect("there are fewer files than numbers")
 }
 
 pub fn delete_board(id: u64) {
@@ -440,6 +442,9 @@ mod tests {
         // Pictures without a board are still somebody's.
         std::fs::create_dir(data.join("thumbs/9")).unwrap();
         assert_eq!(new_board_id_in(&data), 10);
+        // Nothing comes after this one, so it takes the first place that is free.
+        std::fs::write(data.join(format!("boards/{}.json", u64::MAX)), "").unwrap();
+        assert_eq!(new_board_id_in(&data), 3);
         let _ = std::fs::remove_dir_all(data);
     }
 

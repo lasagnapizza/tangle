@@ -285,7 +285,17 @@ function run(ids) {
 }
 JS
   }
+  on_the_screen() { [ "$(windows_shown)" -gt 0 ]; }
   off_the_screen() { [ "$(windows_shown)" = 0 ]; }
+
+  # The new version is looked at once more before the switch, and that takes
+  # seconds. After Cmd+Q the windows are gone by then, but not after "Restart now".
+  expect_no_frozen_window() {
+    until_true 40 on_the_screen || die "macOS does not say that the window is there."
+    expect "$published is ready"
+    until_true 40 off_the_screen || die "The window stayed."
+    ! logged "switched to $published" || die "The window was still there when the switch was over, or this looked too late."
+  }
 
   put_by_hand() {
     # As the Finder does it: the one that is there goes to the bin.
@@ -621,6 +631,7 @@ finish() {
 case_restart() {
   publish "$new"
   restart=1 launch
+  ! on_a_mac || expect_no_frozen_window
   expect "first frame of $published" 60
   expect_installed "$new"
   expect_clean
@@ -721,11 +732,7 @@ case_cmd-q() {
   publish "$new"
   launch
   expect "$published is ready"
-  ! off_the_screen || die "macOS does not say that its window is there."
   close_window
-  # The new version is looked at once more first, and that takes seconds.
-  until_true 20 off_the_screen || die "The window stayed."
-  [ "$(times_logged "switched to $published")" = 0 ] || die "The window stayed until the switch was over."
   expect_closed
   wait "$launched" || die "It did not end well."
   [ "$(times_logged "switched to $published")" = 1 ] || die "It did not switch, or not once."

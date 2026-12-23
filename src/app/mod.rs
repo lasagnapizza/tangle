@@ -1029,7 +1029,8 @@ impl eframe::App for Tangle {
 }
 
 /// Looking at a new version once more before it is installed takes seconds, and a
-/// window that is still there would look stuck.
+/// window that is still there would look stuck. Cmd+Q has closed it by now, but
+/// closing it, or "Restart now", takes it away only after this.
 #[cfg(target_os = "macos")]
 fn leave_the_screen() {
     let Some(main_thread) = objc2::MainThreadMarker::new() else { return };

@@ -1020,26 +1020,32 @@ impl eframe::App for Tangle {
         // Last, because on a Mac Cmd+Q ends the program right after this. Every
         // other way to quit goes on in `main`, which does the same there.
         #[cfg(target_os = "macos")]
-        if ends_here() {
+        if ready_windows_to_go() {
             update::stop();
             update::on_quit();
         }
     }
 }
 
-/// Whether macOS is ending the program, as after Cmd+Q. winit has closed the
-/// windows by then, and not yet when the window itself is being closed.
+/// The last look at a new version before the switch takes a moment, and a window
+/// that is still on the screen meanwhile looks stuck. So nothing may delay it.
 ///
-/// A look at a new version before the switch takes seconds, and macOS takes a
-/// closed window off the screen only when it gets to it. So it is told to now, or
-/// the window would stand there as if it were stuck.
+/// True if no window is open any more. After Cmd+Q winit has closed them, and the
+/// program ends without going back to `main`.
 #[cfg(target_os = "macos")]
-fn ends_here() -> bool {
+fn ready_windows_to_go() -> bool {
     let Some(main_thread) = objc2::MainThreadMarker::new() else { return false };
     let windows = objc2_app_kit::NSApplication::sharedApplication(main_thread).windows();
     let closed = !windows.iter().any(|window| window.isVisible());
     if closed {
+        // They leave the screen when macOS gets to it, which is now.
         objc2_quartz_core::CATransaction::flush();
+    } else {
+        // The one that is about to close would fade out first, and that stops
+        // half way while nobody handles events.
+        for window in windows {
+            window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+        }
     }
     closed
 }

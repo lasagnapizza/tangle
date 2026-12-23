@@ -187,10 +187,11 @@ not end up in the menu.
 
 ### Switching
 
-On Linux and Windows the switch happens after boards are saved, Chromium has
-shut down and the profile is free. On a Mac, Cmd+Q ends the program right after
-the app's own exit step (`on_exit`), and nothing later in `main` runs. So on a
-Mac the switch is the last thing that step does, once boards are saved.
+The switch happens after boards are saved, Chromium has shut down and the profile
+is free. On a Mac, Cmd+Q ends the program right after the app's own exit step
+(`on_exit`), and nothing later in `main` runs. So there the switch is the last
+thing that step does, once boards are saved. Either way the window is off the
+screen first, because the last look at the new version can take seconds.
 
 - **AppImage:** copied next to the current file under a temporary name with
   the same permissions, then renamed over it. The path stays the same, so menu

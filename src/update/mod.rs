@@ -308,12 +308,11 @@ pub fn stop() {
 
 /// The last thing Tangle does, after `stop` and once everything is saved.
 ///
-/// Elsewhere Chromium has let go of its profile by then. On a Mac it has not:
-/// this is called at the end of `on_exit`, which Cmd+Q never comes back from. So
-/// there the lock is kept until the process is gone, or a Tangle started now
-/// would hand itself over to this one, and `open_again` waits for that too.
-/// Closing the window does go on from there, with everything done: a second call
-/// would find nothing to do.
+/// Chromium has let go of its profile by then, but not after Cmd+Q on a Mac: that
+/// never comes back from `on_exit`, so this is called at the end of it. So on a
+/// Mac the lock is kept until the process is gone, or a Tangle started now would
+/// hand itself over to this one, and `open_again` waits for that too. A second
+/// call would find nothing to do.
 pub fn on_quit() {
     let install = install::which(&Surroundings::now());
     let running = Version::running();

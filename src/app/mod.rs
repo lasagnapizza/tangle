@@ -1017,26 +1017,31 @@ impl eframe::App for Tangle {
             }
         }
         self.nodes.clear();
-        // Last, because Cmd+Q ends the program right after this. Closing the
-        // window goes on in `main`, which leaves the switch to this on a Mac.
+        // Last, because on a Mac Cmd+Q ends the program right after this. Every
+        // other way to quit goes on in `main`, which does the same there.
         #[cfg(target_os = "macos")]
-        {
-            leave_the_screen();
+        if ends_here() {
             update::stop();
             update::on_quit();
         }
     }
 }
 
-/// Looking at a new version once more before it is installed takes seconds, and a
-/// window that is still there would look stuck. Cmd+Q has closed it by now, but
-/// closing it, or "Restart now", takes it away only after this.
+/// Whether macOS is ending the program, as after Cmd+Q. winit has closed the
+/// windows by then, and not yet when the window itself is being closed.
+///
+/// A look at a new version before the switch takes seconds, and macOS takes a
+/// closed window off the screen only when it gets to it. So it is told to now, or
+/// the window would stand there as if it were stuck.
 #[cfg(target_os = "macos")]
-fn leave_the_screen() {
-    let Some(main_thread) = objc2::MainThreadMarker::new() else { return };
-    for window in objc2_app_kit::NSApplication::sharedApplication(main_thread).windows() {
-        window.orderOut(None);
+fn ends_here() -> bool {
+    let Some(main_thread) = objc2::MainThreadMarker::new() else { return false };
+    let windows = objc2_app_kit::NSApplication::sharedApplication(main_thread).windows();
+    let closed = !windows.iter().any(|window| window.isVisible());
+    if closed {
+        objc2_quartz_core::CATransaction::flush();
     }
+    closed
 }
 
 #[cfg(test)]

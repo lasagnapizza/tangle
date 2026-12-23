@@ -299,7 +299,6 @@ pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, program: &dyn 
     if !waiting.signed.is_kept() {
         // Downloaded by a Tangle that didn't keep the list. Nobody is at fault.
         record.not_begun();
-        record.last_try = 0;
         throw_away(dir, record, waiting);
         return Err("its signed list was not kept, so it is to be fetched again".into());
     }
@@ -326,9 +325,10 @@ pub fn switch(dir: &Path, record: &mut Record, waiting: &Waiting, program: &dyn 
 }
 
 /// Deletes what was waiting, once the record no longer names it. The switch to it
-/// is over, and nothing has moved.
+/// is over, and nothing has moved. The next check is due at once, to fetch it again
+/// as long as it has tries left.
 fn throw_away(dir: &Path, record: &mut Record, waiting: &Waiting) {
-    (record.waiting, record.attempt) = (None, None);
+    (record.waiting, record.attempt, record.last_try) = (None, None, 0);
     if record.save(dir).is_ok() {
         remove(&waiting.file);
     }
@@ -1260,9 +1260,13 @@ mod tests {
             Waiting { signed: forged, ..good.clone() },
         ] {
             apps.new_file();
-            Record { waiting: Some(waiting), ..Record::default() }.save(&apps.folder.updates()).unwrap();
+            Record { waiting: Some(waiting), last_try: NOW, last_ok: NOW, ..Record::default() }
+                .save(&apps.folder.updates())
+                .unwrap();
             apps.folder.updater().switch(&installed(&install, RUNNING), NOW);
             let saved = apps.folder.saved();
+            // Fetched again at the next launch, not tomorrow.
+            assert!(saved.due(NOW));
             assert_eq!((saved.tries.get("2.3.0"), saved.waiting, saved.attempt), (Some(&1), None, None));
             assert_eq!((apps.target(), apps.folder.names().len()), (says(RUNNING), 2), "{}", apps.folder.log());
         }

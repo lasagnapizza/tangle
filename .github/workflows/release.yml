@@ -38,7 +38,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    # A release starts from nothing, and then Apple can take its time.
+    # A release starts from nothing.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -48,8 +48,8 @@ jobs:
           # system library than it has to.
           - { name: Linux, system: linux, runner: ubuntu-22.04 }
           - { name: Windows, system: windows, runner: windows-2025 }
-          # Apple Silicon.
-          - { name: macOS, system: macos, runner: macos-15 }
+          # Apple Silicon. The job `sign` makes the download out of it.
+          - { name: macOS, system: macos, runner: macos-15, half: build }
     # What each file has to hash to. All jobs of a run can write to the place the
     # files are handed over in, but only this job can write these. One for each
     # system, since three jobs can't fill the same one.
@@ -181,13 +181,138 @@ jobs:
           path: ~/.local/share/cef
           key: ${{ steps.cef-cache.outputs.cache-primary-key }}
 
-      # Everything below a secret is used in runs after the build, so no
-      # code from a dependency runs while one is within reach.
+      # No secret is used in this job. It runs code from every crate Tangle is
+      # built with, and the app itself.
+      - name: Package
+        run: packaging/${{ matrix.system }}.sh ${{ matrix.half }}
+
+      # Built in for good: a copy with another key in it could never be updated.
+      # The .zip, the installer, the .tar.xz and the .app.tar are made from the
+      # program looked at here. The AppImage can be opened to look inside.
+      - name: Check that the packaged programs know the key
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          key="$(packaging/update-keys.sh first < packaging/update-keys.txt)"
+          case "${{ matrix.system }}" in
+            linux)
+              image="$(realpath dist/tangle-browser-linux-*.AppImage)"
+              (cd "$RUNNER_TEMP" && "$image" --appimage-extract usr/lib/tangle/tangle > /dev/null)
+              programs=(dist/tangle-browser-linux-*/tangle "$RUNNER_TEMP/squashfs-root/usr/lib/tangle/tangle")
+              ;;
+            windows) programs=(dist/tangle-browser-windows-*/tangle.exe) ;;
+            macos) programs=("dist/Tangle Browser.app/Contents/MacOS/Tangle Browser") ;;
+          esac
+          for program in "${programs[@]}"; do
+            if ! LC_ALL=C grep -qaF -- "$key" "$program"; then
+              echo "::error::$program does not have the first key of packaging/update-keys.txt in it."
+              exit 1
+            fi
+            echo "$program knows the key."
+          done
+
+      - name: Start the packaged app once
+        run: |
+          case "${{ matrix.system }}" in
+            linux)
+              objdump -T dist/tangle-browser-linux-*/tangle | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+              xvfb-run -a -s "-screen 0 1440x900x24" \
+                packaging/smoke.sh dist/tangle-browser-linux-*/tangle dist/smoke.png
+              # The AppImage as well. Told to unpack itself to run, it needs
+              # nothing from this machine to mount itself with.
+              APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a -s "-screen 0 1440x900x24" \
+                packaging/smoke.sh dist/tangle-browser-linux-*.AppImage
+              ;;
+            windows)
+              packaging/smoke.sh dist/tangle-browser-windows-*/tangle.exe dist/smoke.png
+              ;;
+            macos)
+              packaging/smoke.sh "dist/Tangle Browser.app/Contents/MacOS/Tangle Browser" dist/smoke.png
+              ;;
+          esac
+
+      - name: Keep a picture of the running app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-${{ matrix.system }}
+          path: dist/smoke.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Note what each download hashes to
+        id: hashes
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: |
+          # A Mac has the second and not the first.
+          sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1; }
+          cd dist
+          {
+            echo "${{ matrix.system }}<<END"
+            for file in *.AppImage *.tar.xz *.zip *-setup.exe *.app.tar; do
+              if [ -f "$file" ]; then echo "$(sha256 "$file")  $file"; fi
+            done
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Keep the downloads
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # `publish` takes what is called tangle-browser-*.
+          name: ${{ matrix.half && 'unsigned' || 'tangle-browser' }}-${{ matrix.system }}
+          path: |
+            dist/*.AppImage
+            dist/*.tar.xz
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*.app.tar
+          if-no-files-found: error
+          # They are compressed already.
+          compression-level: 0
+          retention-days: 3
+
+  # On a machine of its own, because this one gets the certificate and the way
+  # to sign in to Apple. Nothing is compiled here and the app is not started, so
+  # no code from a crate runs where it could take them.
+  sign:
+    name: Sign for macOS
+    needs: build
+    runs-on: macos-15
+    # Apple can take its time.
+    timeout-minutes: 90
+    outputs:
+      macos: ${{ steps.hashes.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos
+          path: dist
+
+      - name: Check that the app is the one that was built
+        env:
+          BUILT: ${{ needs.build.outputs.macos }}
+        run: |
+          cd dist
+          here="$(for file in *; do echo "$(shasum -a 256 < "$file" | cut -d ' ' -f 1)  $file"; done)"
+          if [ -z "$BUILT" ] || [ "$here" != "$BUILT" ]; then
+            echo "::error::This is not the file that was handed over: ${here:-nothing} instead of ${BUILT:-nothing}."
+            exit 1
+          fi
+          echo "$here"
+
+      - name: Unpack the app
+        run: |
+          tar -C dist -xf dist/*.app.tar
+          rm dist/*.app.tar
+
       # Three cases: no certificate (ad hoc), a certificate alone (signed), or
       # a certificate and a way to sign in to Apple (signed and notarized).
       - name: See what there is to sign the Mac app with
         id: signing
-        if: runner.os == 'macOS'
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
@@ -241,39 +366,15 @@ jobs:
             echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/apple-api-key.p8" >> "$GITHUB_ENV"
           fi
 
-      - name: Package
+      - name: Sign and pack
         env:
           NOTARIZE: ${{ steps.signing.outputs.notarize == 'true' && '1' || '' }}
-          APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
-          APPLE_API_ISSUER_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER_ID || '' }}
-          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_APP_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
-        run: packaging/${{ matrix.system }}.sh
-
-      # Built in for good: a copy with another key in it could never be updated.
-      # The .zip, the installer, the .tar.xz and the .dmg are made from the
-      # program looked at here. The AppImage can be opened to look inside.
-      - name: Check that the packaged programs know the key
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          key="$(packaging/update-keys.sh first < packaging/update-keys.txt)"
-          case "${{ matrix.system }}" in
-            linux)
-              image="$(realpath dist/tangle-browser-linux-*.AppImage)"
-              (cd "$RUNNER_TEMP" && "$image" --appimage-extract usr/lib/tangle/tangle > /dev/null)
-              programs=(dist/tangle-browser-linux-*/tangle "$RUNNER_TEMP/squashfs-root/usr/lib/tangle/tangle")
-              ;;
-            windows) programs=(dist/tangle-browser-windows-*/tangle.exe) ;;
-            macos) programs=("dist/Tangle Browser.app/Contents/MacOS/Tangle Browser") ;;
-          esac
-          for program in "${programs[@]}"; do
-            if ! LC_ALL=C grep -qaF -- "$key" "$program"; then
-              echo "::error::$program does not have the first key of packaging/update-keys.txt in it."
-              exit 1
-            fi
-            echo "$program knows the key."
-          done
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: packaging/macos.sh sign
 
       - name: Throw the keychain away
         if: always() && steps.signing.outputs.available == 'true'
@@ -281,64 +382,70 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/apple-api-key.p8"
 
-      - name: Start the packaged app once
+      - name: Note what the download hashes to
+        id: hashes
         run: |
-          case "${{ matrix.system }}" in
-            linux)
-              objdump -T dist/tangle-browser-linux-*/tangle | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-              xvfb-run -a -s "-screen 0 1440x900x24" \
-                packaging/smoke.sh dist/tangle-browser-linux-*/tangle dist/smoke.png
-              # The AppImage as well. Told to unpack itself to run, it needs
-              # nothing from this machine to mount itself with.
-              APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a -s "-screen 0 1440x900x24" \
-                packaging/smoke.sh dist/tangle-browser-linux-*.AppImage
-              ;;
-            windows)
-              packaging/smoke.sh dist/tangle-browser-windows-*/tangle.exe dist/smoke.png
-              ;;
-            macos)
-              packaging/smoke.sh "dist/Tangle Browser.app/Contents/MacOS/Tangle Browser" dist/smoke.png
-              ;;
-          esac
+          cd dist
+          {
+            echo "macos<<END"
+            for file in *.dmg; do echo "$(shasum -a 256 < "$file" | cut -d ' ' -f 1)  $file"; done
+            echo END
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Keep the download
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tangle-browser-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # The signature decides what the app may do, so the signed one has to start
+  # too. That runs its code, so it is not done where the certificate is.
+  start:
+    name: Start the signed Mac app
+    needs: sign
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tangle-browser-macos
+          path: dist
+
+      - name: Check that the download is the one that was signed
+        env:
+          SIGNED: ${{ needs.sign.outputs.macos }}
+        run: |
+          cd dist
+          here="$(for file in *; do echo "$(shasum -a 256 < "$file" | cut -d ' ' -f 1)  $file"; done)"
+          if [ -z "$SIGNED" ] || [ "$here" != "$SIGNED" ]; then
+            echo "::error::This is not the file that was handed over: ${here:-nothing} instead of ${SIGNED:-nothing}."
+            exit 1
+          fi
+          echo "$here"
+
+      - name: Start it once
+        run: |
+          mkdir image app
+          hdiutil attach -nobrowse -readonly -mountpoint image dist/*.dmg
+          ditto "image/Tangle Browser.app" "app/Tangle Browser.app"
+          hdiutil detach image || hdiutil detach -force image
+          codesign --verify --deep --strict "app/Tangle Browser.app"
+          packaging/smoke.sh "app/Tangle Browser.app/Contents/MacOS/Tangle Browser" smoke.png
 
       - name: Keep a picture of the running app
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: screen-${{ matrix.system }}
-          path: dist/smoke.png
+          name: screen-macos-signed
+          path: smoke.png
           if-no-files-found: ignore
-          retention-days: 3
-
-      - name: Note what each download hashes to
-        id: hashes
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        run: |
-          # A Mac has the second and not the first.
-          sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d ' ' -f 1; }
-          cd dist
-          {
-            echo "${{ matrix.system }}<<END"
-            for file in *.AppImage *.tar.xz *.zip *-setup.exe *.dmg; do
-              if [ -f "$file" ]; then echo "$(sha256 "$file")  $file"; fi
-            done
-            echo END
-          } | tee -a "$GITHUB_OUTPUT"
-
-      - name: Keep the downloads
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tangle-browser-${{ matrix.system }}
-          path: |
-            dist/*.AppImage
-            dist/*.tar.xz
-            dist/*.zip
-            dist/*-setup.exe
-            dist/*.dmg
-          if-no-files-found: error
-          # They are compressed already.
-          compression-level: 0
           retention-days: 3
 
   # An installed copy that can't update stays behind for good, so every release
@@ -566,7 +673,7 @@ jobs:
     name: Draft release
     # The tags the build job has checked, and no others.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, update]
+    needs: [build, sign, start, update]
     runs-on: ubuntu-24.04
     # Holds the key that signs updates, and waits here for a person to agree
     # before any of the job runs (docs/releasing.md says how to set it up).
@@ -593,7 +700,7 @@ jobs:
         env:
           LINUX: ${{ needs.build.outputs.linux }}
           WINDOWS: ${{ needs.build.outputs.windows }}
-          MACOS: ${{ needs.build.outputs.macos }}
+          MACOS: ${{ needs.sign.outputs.macos }}
         run: |
           for system in LINUX WINDOWS MACOS; do
             if [ -z "${!system}" ]; then

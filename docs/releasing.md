@@ -47,6 +47,9 @@ With the certificate alone, the app is signed and not notarized. That is fine
 for your own Mac and not for other people. With no certificate, other Macs
 refuse it.
 
+Signing has a machine of its own in the workflow. Nothing is compiled or started
+there, so code from a crate can't take these secrets.
+
 To sign by hand, `packaging/macos.sh` reads `SIGN_IDENTITY`, `NOTARIZE=1` and
 the same Apple settings from the environment.
 

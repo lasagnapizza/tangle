@@ -3,6 +3,14 @@
 #
 #   packaging/macos.sh     dist/Tangle Browser.app and dist/tangle-browser-macos-<arch>.dmg
 #
+# A release does it in two halves, on two machines, so that nothing that is
+# compiled or started here can get at the certificate:
+#
+#   packaging/macos.sh build   the app with an ad hoc signature, and
+#                              dist/tangle-browser-macos-<arch>.app.tar of it
+#   packaging/macos.sh sign    signs the app that is in dist/ and packs the .dmg.
+#                              It compiles nothing and doesn't start the app
+#
 # The environment decides how it is signed:
 #
 #   SIGN_IDENTITY   A "Developer ID Application" identity, by name or by the
@@ -19,6 +27,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+half="${1:-both}"
+case "$half" in
+  build | sign | both) ;;
+  *) echo "Usage: packaging/macos.sh [build|sign]" >&2; exit 2 ;;
+esac
+
 APP_NAME="Tangle Browser"
 BUNDLE_ID="com.lasagnapizza.tangle"
 FRAMEWORK="Chromium Embedded Framework.framework"
@@ -29,11 +43,14 @@ name="tangle-browser-macos-$arch"
 built="${CARGO_TARGET_DIR:-target}/release"
 app="dist/$APP_NAME.app"
 identity="${SIGN_IDENTITY:--}"
+[ "$half" = build ] && identity="-"
 
-if [ "${NOTARIZE:-}" = 1 ] && [ "$identity" = "-" ]; then
+if [ "$half" != build ] && [ "${NOTARIZE:-}" = 1 ] && [ "$identity" = "-" ]; then
   echo "NOTARIZE=1 needs SIGN_IDENTITY: Apple only notarizes apps signed with a Developer ID." >&2
   exit 1
 fi
+
+if [ "$half" != sign ]; then
 
 cargo build --release --bin tangle --bin tangle-helper
 
@@ -126,6 +143,8 @@ cp LICENSE "$app/Contents/Resources/licences/GPL-3.0.txt"
 [ -f "$cef/CREDITS.html" ] && cp "$cef/CREDITS.html" "$app/Contents/Resources/licences/chromium-credits.html"
 cp assets/fonts/*-OFL.txt "$app/Contents/Resources/licences/"
 
+fi
+
 # --- signing ----------------------------------------------------------------
 
 # A Developer ID signature has to turn on the hardened runtime and carry a
@@ -155,6 +174,13 @@ done
 "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $app ($(du -sh "$app" | cut -f1)), signature checks out."
+
+if [ "$half" = build ]; then
+  # A .tar, because the links and the leave to run inside the app have to last.
+  COPYFILE_DISABLE=1 tar -C dist -cf "dist/$name.app.tar" "$APP_NAME.app"
+  echo "Packed dist/$name.app.tar, to be signed."
+  exit 0
+fi
 
 # --- notarizing -------------------------------------------------------------
 

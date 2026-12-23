@@ -151,8 +151,9 @@ bad release, unpublish it. Copies that already took it need a newer one.
   later.
 - With no network, or with an answer that doesn't check out, Tangle tries
   again the next day. Settings says when a check last worked. After 30 days
-  without one, a single note offers the download page. Time that Tangle was
-  closed for doesn't count. **(call)**
+  without one, a single note offers the download page. If the last check
+  worked and Tangle was then closed for a month, the 30 days begin at the next
+  check. **(call)**
 - If a check finds that the version waiting to be installed is no longer the
   latest, because it was unpublished, the waiting one is thrown away. There is
   no extra check at the moment of switching, so a copy that closes before its

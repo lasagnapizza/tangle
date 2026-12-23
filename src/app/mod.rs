@@ -1019,10 +1019,22 @@ impl eframe::App for Tangle {
         self.nodes.clear();
         // Last, because Cmd+Q ends the program right after this. Closing the
         // window goes on in `main`, which leaves the switch to this on a Mac.
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
+            leave_the_screen();
             update::stop();
             update::on_quit();
         }
+    }
+}
+
+/// Looking at a new version once more before it is installed takes seconds, and a
+/// window that is still there would look stuck.
+#[cfg(target_os = "macos")]
+fn leave_the_screen() {
+    let Some(main_thread) = objc2::MainThreadMarker::new() else { return };
+    for window in objc2_app_kit::NSApplication::sharedApplication(main_thread).windows() {
+        window.orderOut(None);
     }
 }
 

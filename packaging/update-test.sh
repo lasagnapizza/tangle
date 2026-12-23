@@ -274,6 +274,19 @@ function run(argv) {
 JS
   }
 
+  # How many windows of ours macOS has on the screen.
+  windows_shown() {
+    osascript -l JavaScript - $(started_from "$app/Contents/MacOS") <<'JS'
+ObjC.import("CoreGraphics");
+function run(ids) {
+  const shown = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
+  const windows = ObjC.deepUnwrap(ObjC.castRefToObject(shown));
+  return windows.filter((one) => ids.includes(String(one.kCGWindowOwnerPID))).length;
+}
+JS
+  }
+  off_the_screen() { [ "$(windows_shown)" = 0 ]; }
+
   put_by_hand() {
     # As the Finder does it: the one that is there goes to the bin.
     ditto "$(unpacked "$1")" "$app.copy"
@@ -708,7 +721,11 @@ case_cmd-q() {
   publish "$new"
   launch
   expect "$published is ready"
+  ! off_the_screen || die "macOS does not say that its window is there."
   close_window
+  # The new version is looked at once more first, and that takes seconds.
+  until_true 20 off_the_screen || die "The window stayed."
+  [ "$(times_logged "switched to $published")" = 0 ] || die "The window stayed until the switch was over."
   expect_closed
   wait "$launched" || die "It did not end well."
   [ "$(times_logged "switched to $published")" = 1 ] || die "It did not switch, or not once."

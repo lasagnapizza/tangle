@@ -70,8 +70,9 @@ minisign -G -p update.pub -s update.key
 minisign -G -p spare.pub -s spare.key
 ```
 
-With rsign it is `rsign generate -E -p update.pub -s update.key`. Don't leave
-out `-E`, or it makes a kind of key that Tangle can't read.
+From version 2 on, minisign needs `-G -E`, and with rsign it is
+`rsign generate -E -p update.pub -s update.key`. Don't leave out `-E`, or they
+make a kind of key that Tangle can't read. The right kind starts with `RW`.
 
 - Put the second line of each `.pub` file in `packaging/update-keys.txt`:
   `update.pub` first, `spare.pub` second, and commit it.

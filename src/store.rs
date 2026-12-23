@@ -146,28 +146,39 @@ pub fn data_dir() -> PathBuf {
     .clone()
 }
 
-/// The first version kept a single canvas in canvas.json: make it board 1.
+/// The first version kept a single canvas in canvas.json: make it a board. That
+/// is board 1, unless there is one already.
 fn migrate(dir: &std::path::Path) {
     let old = dir.join("canvas.json");
-    if !old.exists() {
-        return;
-    }
     let Ok(text) = std::fs::read_to_string(&old) else { return };
     let Ok(mut board) = serde_json::from_str::<SavedBoard>(&text) else { return };
     if board.name.is_empty() {
         board.name = "My first board".into();
     }
-    let _ = std::fs::write(dir.join("boards/1.json"), serde_json::to_string_pretty(&board).unwrap_or_default());
-    let _ = std::fs::create_dir_all(dir.join("thumbs/1"));
+    let Ok(text) = serde_json::to_string_pretty(&board) else { return };
+    // The canvas's own pictures still lie in thumbs/ by number, and
+    // new_board_id_in would take them for boards.
+    let free = !dir.join("boards/1.json").exists() && !dir.join("thumbs/1").exists();
+    let id = if free { 1 } else { new_board_id_in(dir) };
+    let new = dir.join(format!("boards/{id}.json"));
+    if write_atomic(&new, &text).is_err() {
+        return;
+    }
+    // Left where it is, it would become one more board at every launch.
+    if std::fs::rename(&old, dir.join("canvas.json.migrated")).is_err() {
+        let _ = std::fs::remove_file(&new);
+        return;
+    }
+    let thumbs = dir.join("thumbs").join(id.to_string());
+    let _ = std::fs::create_dir_all(&thumbs);
     if let Ok(entries) = std::fs::read_dir(dir.join("thumbs")) {
         for e in entries.flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "png") {
-                let _ = std::fs::rename(&p, dir.join("thumbs/1").join(e.file_name()));
+                let _ = std::fs::rename(&p, thumbs.join(e.file_name()));
             }
         }
     }
-    let _ = std::fs::rename(&old, dir.join("canvas.json.migrated"));
 }
 
 pub fn now_secs() -> u64 {
@@ -419,6 +430,46 @@ mod tests {
         b.open_here = true;
         let text = serde_json::to_string(&b).unwrap();
         assert!(serde_json::from_str::<SavedBoard>(&text).unwrap().open_here);
+    }
+
+    #[test]
+    fn the_first_versions_canvas_takes_nobody_elses_place() {
+        let data = std::env::temp_dir().join(format!("tangle-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        for sub in ["boards", "thumbs"] {
+            std::fs::create_dir_all(data.join(sub)).unwrap();
+        }
+        let canvas = |name: &str| {
+            let mut old = board("");
+            old.name = name.into();
+            std::fs::write(data.join("canvas.json"), serde_json::to_string(&old).unwrap()).unwrap();
+            std::fs::write(data.join("thumbs/5.png"), name).unwrap();
+        };
+        let name = |id: u64| {
+            let text = std::fs::read_to_string(data.join(format!("boards/{id}.json"))).unwrap();
+            serde_json::from_str::<SavedBoard>(&text).unwrap().name
+        };
+        let picture = |id: u64| std::fs::read_to_string(data.join(format!("thumbs/{id}/5.png"))).unwrap();
+
+        canvas("");
+        migrate(&data);
+        assert_eq!(name(1), "My first board");
+        assert!(!data.join("canvas.json").exists());
+
+        canvas("Another");
+        migrate(&data);
+        assert_eq!((name(1), picture(1)), ("My first board".into(), "".into()));
+        // After the picture's own number, which could be a board's.
+        assert_eq!((name(6), picture(6)), ("Another".into(), "Another".into()));
+
+        // It can't be put aside, so it stays, and is not taken over at each launch.
+        std::fs::remove_file(data.join("canvas.json.migrated")).unwrap();
+        std::fs::create_dir_all(data.join("canvas.json.migrated/full")).unwrap();
+        canvas("Stuck");
+        migrate(&data);
+        assert!(data.join("canvas.json").exists() && data.join("thumbs/5.png").exists());
+        assert_eq!(std::fs::read_dir(data.join("boards")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     /// After going back to an older Tangle, a board of the newer one may be there

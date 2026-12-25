@@ -80,7 +80,8 @@ cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 
 | Path | What it holds |
 | --- | --- |
-| `src/main.rs` | Start-up |
+| `src/lib.rs` | Start-up |
+| `src/main.rs` | The program that calls it |
 | `src/browser.rs` | CEF handlers and page state |
 | `src/store.rs` | Saving |
 | `src/update/` | Looking for a new version, getting it and switching to it |

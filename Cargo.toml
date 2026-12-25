@@ -7,6 +7,9 @@ description = "Tangle Browser: every page is a card on a canvas, tied to the pag
 license = "GPL-3.0-only"
 default-run = "tangle"
 
+[lib]
+doctest = false
+
 [dependencies]
 cef = { version = "=158.1.0", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "wgpu", "wayland", "x11"] }

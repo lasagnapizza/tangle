@@ -18,14 +18,31 @@ name="tangle-browser-windows-$arch"
 out="dist/$name"
 built="${CARGO_TARGET_DIR:-target}/release"
 
-cargo build --release --bin tangle
+# Fetches a file unless a good copy is already there. A copy that does not
+# match its checksum is never used.
+fetch() {
+  local url="$1" file="$2" sha256="$3"
+  if [ -f "$file" ] && echo "$sha256  $file" | sha256sum -c --quiet 2>/dev/null; then
+    return
+  fi
+  echo "Fetching $(basename "$file")..."
+  curl -fsSL -o "$file.part" "$url"
+  echo "$sha256  $file.part" | sha256sum -c --quiet
+  mv "$file.part" "$file"
+}
 
-cef="$(packaging/cef-dir.sh libcef.dll)"
+cargo build --release -p tangle-windows
+
+cef="$(packaging/cef-dir.sh bootstrap.exe)"
 echo "CEF from $cef"
 
+# Chromium's sandbox has to be set up by CEF's own small program, which then
+# loads the DLL with its own name: tangle.exe is that program, and tangle.dll is
+# Tangle (packaging/windows/dll/lib.rs).
 rm -rf "$out"
-mkdir -p "$out"
-cp "$built/tangle.exe" "$out/"
+mkdir -p "$out" dist/.cache
+cp "$cef/bootstrap.exe" "$out/tangle.exe"
+cp "$built/tangle_windows.dll" "$out/tangle.dll"
 for f in "$cef"/*.dll "$cef"/*.pak "$cef"/*.dat "$cef"/*.bin "$cef"/*.json; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in archive.json) continue ;; esac
@@ -39,6 +56,25 @@ mkdir -p "$out/licences"
 cp LICENSE "$out/licences/GPL-3.0.txt"
 [ -f "$cef/CREDITS.html" ] && cp "$cef/CREDITS.html" "$out/licences/chromium-credits.html"
 cp assets/fonts/*-OFL.txt "$out/licences/"
+
+# What Windows shows for the program: Tangle's icon, name and version in place of
+# CEF's. rcedit is fetched once, at a fixed version. The app writes the icon, so
+# this comes after all it needs to start. It is told the whole path, because CEF's
+# program goes to its own folder first.
+rcedit_version=2.0.0
+rcedit_sha256=3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a
+rcedit="dist/.cache/rcedit-$rcedit_version-x64.exe"
+fetch "https://github.com/electron/rcedit/releases/download/v$rcedit_version/rcedit-x64.exe" "$rcedit" "$rcedit_sha256"
+"$out/tangle.exe" --write-icon "$(cygpath -wa dist/tangle.ico)"
+"$rcedit" "$out/tangle.exe" \
+  --set-icon dist/tangle.ico \
+  --application-manifest packaging/windows/tangle.exe.manifest \
+  --set-file-version "$version" \
+  --set-product-version "$version" \
+  --set-version-string ProductName "Tangle Browser" \
+  --set-version-string FileDescription "Tangle Browser" \
+  --set-version-string InternalName tangle \
+  --set-version-string OriginalFilename tangle.exe
 
 echo "Built $out ($(du -sh "$out" | cut -f1))."
 
@@ -59,8 +95,6 @@ if [ -z "$iscc" ]; then
   exit 0
 fi
 
-# The installer shows the app's icon, which the app writes itself.
-"$out/tangle.exe" --write-icon dist/tangle.ico
 rm -f "dist/$name-setup.exe"
 TANGLE_VERSION="$version" TANGLE_FOLDER="$name" TANGLE_ARCH="$arch" \
   "$iscc" "$(cygpath -w packaging/windows/installer.iss)"

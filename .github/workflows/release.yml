@@ -199,7 +199,7 @@ jobs:
               (cd "$RUNNER_TEMP" && "$image" --appimage-extract usr/lib/tangle/tangle > /dev/null)
               programs=(dist/tangle-browser-linux-*/tangle "$RUNNER_TEMP/squashfs-root/usr/lib/tangle/tangle")
               ;;
-            windows) programs=(dist/tangle-browser-windows-*/tangle.exe) ;;
+            windows) programs=(dist/tangle-browser-windows-*/tangle.dll) ;;
             macos) programs=("dist/Tangle Browser.app/Contents/MacOS/Tangle Browser") ;;
           esac
           for program in "${programs[@]}"; do

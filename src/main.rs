@@ -3,6 +3,8 @@
 
 use std::process::ExitCode;
 
+// On Windows this is for building and testing only, and pages have no sandbox
+// in it. The download is made from packaging/windows/dll.
 fn main() -> ExitCode {
     ExitCode::from(tangle::start(std::ptr::null_mut()).clamp(0, 255) as u8)
 }

@@ -25,6 +25,9 @@ when `CEF_PATH` holds another Chromium than the release needs, and passes its
 arguments and `PREFIX` on to `./install.sh`. It never replaces a Chromium that
 you built yourself. If it fails halfway, it prints the command to try again.
 
+On Windows, a plain `cargo run` has no [sandbox](sandbox.md) for pages. The app
+that `packaging/windows.sh` builds does.
+
 On Windows and macOS, `packaging/windows.sh` (in Git Bash) and
 `packaging/macos.sh` build the app into `dist/`. A Mac build without a Developer
 ID is signed ad hoc, and after it updates itself macOS asks for the keychain
@@ -62,7 +65,7 @@ The Mac and Windows code can be type-checked from Linux:
 
 ```sh
 cargo clippy --all-targets --features cef/dox --target aarch64-apple-darwin
-cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 ```
 
 ## How it works
@@ -81,7 +84,7 @@ cargo clippy --all-targets --features cef/dox --target x86_64-pc-windows-msvc
 | Path | What it holds |
 | --- | --- |
 | `src/lib.rs` | Start-up |
-| `src/main.rs` | The program that calls it |
+| `src/main.rs` | The program that calls it. On Windows the download has `packaging/windows/dll` instead. |
 | `src/sandbox.rs` | Whether pages can be in Chromium's [sandbox](sandbox.md) |
 | `src/browser.rs` | CEF handlers and page state |
 | `src/store.rs` | Saving |

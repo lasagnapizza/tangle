@@ -26,7 +26,8 @@ fn main() {
 /// What Windows keeps inside the program file itself: the icon, the name it
 /// shows for the program, and the list of Windows versions it was made for.
 /// This needs the Windows resource compiler, so it only runs when building
-/// on Windows.
+/// on Windows. The download has another tangle.exe, which packaging/windows.sh
+/// gives the same.
 #[cfg(windows)]
 fn windows_resources() {
     for file in ["src/icon.rs", "src/mark.rs", "packaging/windows/tangle.exe.manifest"] {

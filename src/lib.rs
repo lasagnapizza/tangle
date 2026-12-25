@@ -1,6 +1,7 @@
 //! Tangle Browser, from its start to its end.
 //!
-//! A library, so that more than one program can start it.
+//! A library, because two programs start it: `tangle` (main.rs), and on Windows
+//! the DLL that Chromium's sandbox needs (packaging/windows/dll).
 
 mod app;
 mod browser;

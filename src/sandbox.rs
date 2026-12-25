@@ -36,7 +36,7 @@ fn possible(_: *mut c_void) -> bool {
 }
 
 /// Only Chromium's own small program can set the sandbox up, and it hands over
-/// what it made.
+/// what it made (packaging/windows/dll).
 #[cfg(windows)]
 fn possible(info: *mut c_void) -> bool {
     !info.is_null()

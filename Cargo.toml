@@ -7,6 +7,10 @@ description = "Tangle Browser: every page is a card on a canvas, tied to the pag
 license = "GPL-3.0-only"
 default-run = "tangle"
 
+[workspace]
+members = ["packaging/windows/dll"]
+default-members = ["."]
+
 [lib]
 doctest = false
 

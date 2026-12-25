@@ -669,11 +669,66 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # Ubuntu 24.04 does not allow Chromium's sandbox by default, which the machine
+  # that builds does. Tangle has to open there all the same and say so, and what
+  # docs/sandbox.md tells people to do has to work.
+  sandbox:
+    name: Sandbox on Ubuntu 24.04
+    needs: build
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tangle-browser-linux
+          path: dist
+
+      - name: Install what the test needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            xvfb mesa-vulkan-drivers libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libgbm1 libasound2t64 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 fuse3
+
+      - name: Install Tangle, and have the AppImage beside it
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          tar -xf dist/tangle-browser-linux-x86_64.tar.xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/tangle-browser-linux-x86_64/install.sh"
+          mkdir -p "$HOME/Downloads"
+          install -m 755 dist/tangle-browser-linux-x86_64.AppImage "$HOME/Downloads/"
+
+      - name: Start it without the sandbox
+        env:
+          SMOKE_SANDBOX: "off"
+        run: |
+          for program in "$HOME/.local/lib/tangle/tangle" "$HOME/Downloads/tangle-browser-linux-x86_64.AppImage"; do
+            xvfb-run -a -s "-screen 0 1440x900x24" packaging/smoke.sh "$program"
+          done
+
+      - name: Do what docs/sandbox.md says
+        run: |
+          awk '/^```sh$/ {inside = 1; next} /^```$/ {if (inside) exit} inside' docs/sandbox.md > "$RUNNER_TEMP/allow.sh"
+          grep -q apparmor_parser "$RUNNER_TEMP/allow.sh"
+          bash -e "$RUNNER_TEMP/allow.sh"
+
+      - name: Start it with the sandbox
+        run: |
+          for program in "$HOME/.local/lib/tangle/tangle" "$HOME/Downloads/tangle-browser-linux-x86_64.AppImage"; do
+            xvfb-run -a -s "-screen 0 1440x900x24" packaging/smoke.sh "$program"
+          done
+
   publish:
     name: Draft release
     # The tags the build job has checked, and no others.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, sign, start, update]
+    needs: [build, sign, start, sandbox, update]
     runs-on: ubuntu-24.04
     # Holds the key that signs updates, and waits here for a person to agree
     # before any of the job runs (docs/releasing.md says how to set it up).

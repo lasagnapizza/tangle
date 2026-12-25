@@ -18,6 +18,7 @@ mod pages;
 mod theme;
 
 use crate::browser::Shared;
+use crate::sandbox;
 use chrome::Field;
 use crate::store::{self, BoardInfo, Kind, SavedNode};
 use crate::update;
@@ -566,6 +567,8 @@ pub struct Tangle {
     first_draw: FirstDraw,
     /// When a note about updates was last asked for. None until a frame was drawn.
     note_asked: Option<f64>,
+    /// Whether there is nothing (more) to say about the sandbox being off.
+    sandbox_told: bool,
     /// For testing: restart as soon as an update is ready.
     restart_when_ready: bool,
     palette: Option<Palette>,
@@ -651,6 +654,7 @@ impl Tangle {
             toasts: Vec::new(),
             first_draw: FirstDraw::Waiting,
             note_asked: None,
+            sandbox_told: sandbox::on(),
             restart_when_ready: restarts_when_ready(
                 std::env::var("TANGLE_UPDATE_URL").ok().as_deref(),
                 std::env::var("TANGLE_UPDATE_RESTART").ok().as_deref(),

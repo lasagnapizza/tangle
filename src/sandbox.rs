@@ -6,14 +6,23 @@
 //! some Linux systems won't. There Tangle opens without it and says so.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What to do about a system that won't allow it.
 pub const HELP: &str = "https://github.com/lasagnapizza/tangle/blob/master/docs/sandbox.md";
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether pages are in the sandbox. Known once `settle` has run.
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
 
 /// Finds out, before Chromium starts, whether to ask it for the sandbox. `info` is
 /// what `tangle::start` was given.
 pub fn settle(info: *mut c_void) -> bool {
     let on = possible(info);
+    ON.store(on, Ordering::Relaxed);
     if !on {
         eprintln!("tangle: this system does not allow Chromium's sandbox, so pages run without it. See {HELP}");
     }

@@ -614,7 +614,8 @@ impl Tangle {
 
     // ---- toasts ---------------------------------------------------------
 
-    /// What there is to say about updates becomes a toast. Asked once a second,
+    /// What there is to say about updates becomes a toast, and before that, once,
+    /// that pages have no sandbox. Asked once a second,
     /// and first a second after a frame was drawn: opening a board can take up
     /// the frames after it, and a toast would run out its time unseen.
     pub(super) fn follow_updates(&mut self, ctx: &egui::Context, now: f64) {
@@ -634,6 +635,12 @@ impl Tangle {
             return;
         }
         self.note_asked = Some(now);
+        if !self.sandbox_told {
+            self.sandbox_told = true;
+            let help = Action::OpenUrl(sandbox::HELP.into());
+            self.toast("This system keeps Tangle from sandboxing pages", Some(("What to do", help)));
+            return;
+        }
         if let Some(note) = update::note(store::now_secs()) {
             let (text, button) = update_toast(&note);
             self.toast(text, Some(button));
@@ -1050,6 +1057,19 @@ impl Tangle {
                     }
                 });
                 ui.end_row();
+
+                if !sandbox::on() {
+                    ui.label("Sandbox");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(250.0);
+                        let line = "Off, because this system does not allow it. A harmful page could do more damage.";
+                        ui.add(egui::Label::new(RichText::new(line).size(12.0).color(DIM)).wrap());
+                        if ui.button("What to do").clicked() {
+                            run = Some(Action::OpenUrl(sandbox::HELP.into()));
+                        }
+                    });
+                    ui.end_row();
+                }
 
                 ui.label("Text sizes");
                 if self.text_sizes.is_empty() {

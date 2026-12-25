@@ -12,6 +12,8 @@ There are no builds for Intel Macs, or for Windows or Linux on ARM.
 
 ## Not working yet
 
+- Ubuntu 23.10 and newer don't allow Chromium's sandbox until you
+  [say so](sandbox.md). Tangle runs without it there, and tells you.
 - Input methods (IME, dead keys). Plain typing works.
 - DRM video (Netflix, Spotify). Stock CEF has no Widevine.
 - A page that went to sleep reloads when you come back, and loses what you

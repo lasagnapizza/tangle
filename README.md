@@ -30,6 +30,8 @@ More info, then Run anyway.
 After 2.0.1, these copies [update themselves](docs/using.md#updates), except the
 `.tar.xz`.
 
+Ubuntu needs one more step to run pages in [the sandbox](docs/sandbox.md).
+
 You can also [build it from source](docs/development.md).
 
 [linux]: https://github.com/lasagnapizza/tangle/releases/latest/download/tangle-browser-linux-x86_64.AppImage

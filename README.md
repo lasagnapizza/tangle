@@ -56,7 +56,7 @@ On a Mac, Cmd takes the place of Ctrl. The rest is in
 
 ## Where it stands
 
-Version 2.0. Tangle is built and tested on Linux. The Windows and macOS builds
+Version 2.2. Tangle is built and tested on Linux. The Windows and macOS builds
 are new and have hardly been used. DRM video (Netflix, Spotify) does not play,
 and input methods (IME, dead keys) do not work yet. [Status](docs/status.md)
 has the whole list.

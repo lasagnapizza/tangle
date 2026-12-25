@@ -1,11 +1,11 @@
 # Status
 
-Version 2.0.
+Version 2.2.
 
 | System | Where it stands |
 | --- | --- |
 | Linux | Where Tangle is built and tested. |
-| Windows | Builds and starts on CI. Nobody has used it by hand yet. Not signed. |
+| Windows | Opened and used once, on an ordinary PC, and it worked. Not signed. |
 | macOS | Opened and used once, on an Apple Silicon Mac, and it worked. Signed and notarized. |
 
 There are no builds for Intel Macs, or for Windows or Linux on ARM.

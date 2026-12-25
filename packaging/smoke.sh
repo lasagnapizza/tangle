@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Starts a built Tangle Browser and waits for two signs of life:
+# Starts a built Tangle Browser and waits for three things:
 #
 #   1. the app drew its first frame, so the window and the GPU side work
 #   2. a test page ran its script, so Chromium's other processes started and
 #      can talk to the app
+#   3. a process that runs pages is in Chromium's sandbox. The system is asked
+#      for that, not the app
+#
+# With SMOKE_SANDBOX=off the third is turned around, for a system that does not
+# allow the sandbox: the app has to start, and to say that pages run without it.
 #
 #   packaging/smoke.sh <the program> [screenshot.png]
 #
@@ -40,6 +45,76 @@ stop_all() {
 }
 work="$(mktemp -d)"
 mkdir -p "$work/data"
+
+# Succeeds if the app started as $1 has a process for pages in the sandbox.
+confined() {
+  local pid
+  case "$(uname -s)" in
+    Linux)
+      # In a user namespace of its own, and with a filter on its system calls.
+      for pid in $(family "$1"); do
+        if grep -qs '^Seccomp:[[:space:]]*2$' "/proc/$pid/status" &&
+          [ "$(readlink "/proc/$pid/ns/user")" != "$(readlink /proc/self/ns/user)" ]; then
+          return 0
+        fi
+      done
+      return 1
+      ;;
+    Darwin)
+      for pid in $(family "$1"); do
+        case "$(ps -o command= -p "$pid" 2>/dev/null)" in *--type=renderer*) ;; *) continue ;; esac
+        # The call Activity Monitor's "Sandbox" column goes by.
+        if python3 -c '
+import ctypes, sys
+check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+sys.exit(0 if check(int(sys.argv[1]), None, 0) == 1 else 1)' "$pid"; then
+          return 0
+        fi
+      done
+      return 1
+      ;;
+    *)
+      [ -e "$work/confined.ps1" ] || cat > "$work/confined.ps1" <<'PS'
+param([int]$App)
+# Windows trusts a process as much as its integrity level says. An ordinary
+# program has 8192. Chromium takes the ones for pages down to 0.
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Trust {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int what, IntPtr into, int size, out int needed);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, int index);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static int Of(int id) {
+    IntPtr process = OpenProcess(0x1000, false, id), token = IntPtr.Zero, into = Marshal.AllocHGlobal(256);
+    try {
+      int needed;
+      if (process == IntPtr.Zero || !OpenProcessToken(process, 8, out token)) return -1;
+      if (!GetTokenInformation(token, 25, into, 256, out needed)) return -1;
+      return Marshal.ReadInt32(GetSidSubAuthority(Marshal.ReadIntPtr(into), 0));
+    } finally {
+      Marshal.FreeHGlobal(into);
+      if (token != IntPtr.Zero) CloseHandle(token);
+      if (process != IntPtr.Zero) CloseHandle(process);
+    }
+  }
+}
+'@
+$pages = Get-CimInstance Win32_Process -Filter "ParentProcessId = $App" | Where-Object CommandLine -Match '--type=renderer'
+foreach ($page in $pages) {
+  $trust = [Trust]::Of($page.ProcessId)
+  Write-Output "process $($page.ProcessId) for pages: integrity level $trust"
+  if ($trust -ge 0 -and $trust -lt 8192) { exit 0 }
+}
+exit 1
+PS
+      powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/confined.ps1")" \
+        -App "$(cat "/proc/$1/winpid")"
+      ;;
+  esac
+}
 
 cat > "$work/smoke.html" <<'HTML'
 <!doctype html><meta charset="utf-8"><title>Smoke test</title>
@@ -81,7 +156,22 @@ for second in $(seq 1 120); do
     break
   fi
 done
-if [ "$result" != 0 ] && kill -0 "$pid" 2>/dev/null; then
+
+if [ "$result" = 0 ]; then
+  if [ "${SMOKE_SANDBOX:-on}" = off ]; then
+    if confined "$pid" || ! grep -q "does not allow Chromium's sandbox" "$work/log.txt"; then
+      echo "Pages were to run without the sandbox here, and the app to say so." >&2
+      result=1
+    else
+      echo "This system does not allow the sandbox, and the app says so."
+    fi
+  elif confined "$pid"; then
+    echo "Pages are in the sandbox."
+  else
+    echo "Pages are NOT in the sandbox." >&2
+    result=1
+  fi
+elif kill -0 "$pid" 2>/dev/null; then
   echo "No sign of life after 120 s (first frame: $frame, page script: $script)." >&2
 fi
 

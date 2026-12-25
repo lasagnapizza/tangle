@@ -31,7 +31,7 @@ There are no builds for Intel Macs, or for Windows or Linux on ARM.
 
 The tests and the linter run on every push to `master`. Each release build
 also runs the tests on all three systems, then starts the packaged app to see
-it draw a frame and load a page. On Linux, the features were also driven with
+it draw a frame and load a page, in the sandbox. On Linux, the features were also driven with
 scripted mouse and keyboard on a virtual screen.
 
 Updates have their own test: a packaged old version updates itself to a new one.

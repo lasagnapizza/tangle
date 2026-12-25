@@ -43,6 +43,12 @@ rm -rf "$out"
 mkdir -p "$out" dist/.cache
 cp "$cef/bootstrap.exe" "$out/tangle.exe"
 cp "$built/tangle_windows.dll" "$out/tangle.dll"
+# Not every PC has this one, and without it Tangle would not start
+# (.cargo/config.toml).
+if grep -qaiF vcruntime140 "$out/tangle.dll"; then
+  echo "tangle.dll needs VCRUNTIME140.dll, which is not in the download." >&2
+  exit 1
+fi
 for f in "$cef"/*.dll "$cef"/*.pak "$cef"/*.dat "$cef"/*.bin "$cef"/*.json; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in archive.json) continue ;; esac

@@ -1,0 +1,4 @@
+# Windows: Microsoft's C runtime goes into the program. Otherwise it needs
+# VCRUNTIME140.dll, which not every PC has.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -4,5 +4,5 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    ExitCode::from(tangle::start().clamp(0, 255) as u8)
+    ExitCode::from(tangle::start(std::ptr::null_mut()).clamp(0, 255) as u8)
 }

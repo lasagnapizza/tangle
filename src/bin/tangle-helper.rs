@@ -6,7 +6,8 @@
 //! the bundle (`Tangle Browser Helper (Renderer).app` and so on), and all of
 //! them are this program. `packaging/macos.sh` puts it there.
 //!
-//! It takes no part in the app itself: it loads Chromium and lets it run.
+//! It takes no part in the app itself: it goes into the sandbox, loads Chromium
+//! and lets it run.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
@@ -21,6 +22,10 @@ fn main() -> std::process::ExitCode {
         eprintln!("tangle-helper: no Chromium at {}", framework.display());
         return ExitCode::FAILURE;
     }
+    // Before Chromium is loaded, which is what the sandbox is there to hold.
+    let mut sandbox = sandbox::Sandbox::new();
+    sandbox.initialize(args.as_main_args());
+
     let loader = library_loader::LibraryLoader::new(&exe, true);
     if !loader.load() {
         eprintln!("tangle-helper: could not load {}", framework.display());

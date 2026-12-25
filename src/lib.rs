@@ -7,15 +7,18 @@ mod browser;
 mod icon;
 mod keys;
 mod mark;
+mod sandbox;
 mod store;
 mod update;
 mod wheel;
 
 use cef::{args::Args, *};
+use std::ffi::c_void;
 
 /// Runs Tangle, or the part of Chromium that this process was started for, and
-/// says what the process should end with.
-pub fn start() -> i32 {
+/// says what the process should end with. `sandbox_info` is what Chromium's
+/// sandbox needs on Windows, and null everywhere else.
+pub fn start(sandbox_info: *mut c_void) -> i32 {
     // `tangle --write-icon icon.png [size] [--padded]` writes the app icon,
     // for installers. A name ending in `.ico` gets the Windows icon file, and
     // `--padded` the room around the card that a macOS icon has.
@@ -89,7 +92,7 @@ pub fn start() -> i32 {
     let code = execute_process(
         Some(args.as_main_args()),
         Some(&mut cef_app),
-        std::ptr::null_mut(),
+        sandbox_info.cast(),
     );
     if !is_browser_process {
         return code.max(0);
@@ -105,7 +108,7 @@ pub fn start() -> i32 {
     let data = store::data_dir();
     let profile = data.join("profile");
     let settings = Settings {
-        no_sandbox: 1,
+        no_sandbox: if sandbox::settle(sandbox_info) { 0 } else { 1 },
         windowless_rendering_enabled: 1,
         external_message_pump: 1,
         persist_session_cookies: 1,
@@ -119,7 +122,7 @@ pub fn start() -> i32 {
         Some(args.as_main_args()),
         Some(&settings),
         Some(&mut cef_app),
-        std::ptr::null_mut(),
+        sandbox_info.cast(),
     ) != 1
     {
         // One tangle per profile: a second launch passes its arguments to the
